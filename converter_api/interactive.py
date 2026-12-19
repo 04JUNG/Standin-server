@@ -345,6 +345,26 @@ class SnapshotStore:
         if len(raw)>MAX_RESPONSE:raise ValueError('artifact exceeds budget')
         return raw
 
+    def skin_uv(self, snapshot, owner):
+        entry = self._get(snapshot, owner)
+        if not entry.get('stateHash'):
+            raise HTTPException(409, 'NOT_READY')
+        from converter.partial_skin import MAX_UV_BYTES
+        from converter.solved_state import decode
+        solved = entry['directory'] / 'solved'
+        meta = decode((solved / 'snapshot.json').read_bytes())
+        asset = solved / 'skin-uv.gz'
+        if not meta.get('skinUvSha256') or not asset.is_file():
+            raise HTTPException(409, 'SKIN_UV_INCOMPATIBLE')
+        if (asset.is_symlink() or asset.stat().st_size > MAX_UV_BYTES
+                or meta['stateHash'] != entry['stateHash'] or meta['runtimeRevision'] != runtime_revision()):
+            raise ValueError('skin UV snapshot changed')
+        raw = asset.read_bytes()
+        if digest(raw) != meta['skinUvSha256']:
+            raise ValueError('skin UV snapshot changed')
+        entry['checkpoint']()
+        return raw, entry['stateHash']
+
     def export(self,snapshot,owner):
         e=self._get(snapshot,owner)
         with self.lock:
@@ -506,6 +526,15 @@ def register_interactive(app,registry,runner):
     @app.post('/interactive/v1/snapshots/{snapshot}/export')
     def export(snapshot:str,request:Request):
         authorized(request);return measured('export_total',guarded,store.export,snapshot,request.headers.get('x-standin-owner',''))
+    @app.get('/interactive/v1/snapshots/{snapshot}/skin-uv')
+    def skin_uv(snapshot: str, request: Request):
+        authorized(request)
+        raw, state = guarded(store.skin_uv, snapshot, request.headers.get('x-standin-owner', ''))
+        return Response(raw, media_type='application/gzip', headers={
+            'Cache-Control': 'private, no-store',
+            'X-Standin-State-Hash': state,
+            'X-Skin-Asset-SHA256': digest(raw),
+        })
     @app.get('/interactive/v1/snapshots/{snapshot}/variants')
     def variants(snapshot:str,request:Request):
         authorized(request);raw=guarded(store.variants,snapshot,request.headers.get('x-standin-owner',''))
