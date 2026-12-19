@@ -125,8 +125,14 @@ def crop_meshes(arm, meshes, scope: str) -> dict:
             if cut_edges:
                 cap = bmesh.ops.holes_fill(bm, edges=cut_edges, sides=0)["faces"]
                 caps += len(cap)
+                from converter.partial_skin import SOURCE_LAYER
+                skin_uv = bm.loops.layers.uv.get(SOURCE_LAYER)
                 for face in cap:
                     face.smooth = False
+                    # The atlas margin is a solid base color. Keep guide lines off the new faces.
+                    if skin_uv is not None:
+                        for loop in face.loops:
+                            loop[skin_uv].uv = (0.0, 0.0)
                 bmesh.ops.triangulate(bm, faces=cap)
                 if any(edge.is_boundary for edge in cut_edges if edge.is_valid):
                     raise ValueError("framing left an open cut boundary")
