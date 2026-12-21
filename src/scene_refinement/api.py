@@ -54,7 +54,9 @@ def create_app(engine=None, token="", *, factory=None):
             if task:
                 await asyncio.shield(task)
 
+    from src.ai_meter import metering_context
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.middleware("http")(metering_context)
 
     @app.get("/healthz")
     async def health():

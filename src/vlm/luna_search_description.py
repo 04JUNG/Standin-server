@@ -1,4 +1,5 @@
 """One Luna low request for the evaluated six-field search description."""
+from src.ai_meter import generate as generate_metered
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -87,7 +88,7 @@ def describe(client, image, boxes):
         contract = {'type': 'object', 'properties': {'people': {'type': 'array', 'items': schema}},
                     'required': ['people'], 'additionalProperties': False}
     try:
-        response = client._client.models.generate_content(
+        response = generate_metered(client._client,
             model=client._model, contents=[prompt, client._to_part(image)],
             config=SimpleNamespace(system_instruction=settings['system'], response_json_schema=contract,
                                    reasoning_effort='low',

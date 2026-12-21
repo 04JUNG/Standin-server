@@ -5,6 +5,7 @@ Recommendations always exist; recommendation basis and deployment permission dif
 """
 
 from __future__ import annotations
+from src.ai_meter import generate as generate_metered
 import io
 import json
 import os
@@ -443,7 +444,7 @@ class GeminiCoarseClient:
         from time import perf_counter
 
         started = perf_counter()
-        r = self.client.models.generate_content(
+        r = generate_metered(self.client,
             model=self.model,
             contents=self._contents(crops, PROMPT),
             config=types.GenerateContentConfig(
@@ -470,7 +471,7 @@ class GeminiCoarseClient:
             remaining = self.timeout_seconds - (perf_counter() - started)
             if remaining <= 1:
                 raise TimeoutError("family_review_budget_exhausted")
-            review = self.client.models.generate_content(
+            review = generate_metered(self.client,
                 model=self.family_review_model,
                 contents=self._contents(pending, family_review.PROMPT),
                 config=types.GenerateContentConfig(

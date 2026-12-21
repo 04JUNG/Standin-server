@@ -141,7 +141,8 @@ class NaturalLanguagePoseGenerator:
             payload = dict(text=text.strip(), taxonomy=str(self.taxonomy), taxonomy_sha256=taxonomy_hash,
                            budget_s=self.budget_s, max_retries=self.max_retries, model=self.model,
                            requirements=requirements)
-            env = {**os.environ, 'POSE_GENERATION_RIG': str(self.rig),
+            from .ai_meter import child_env
+            env = {**os.environ, **child_env(), 'POSE_GENERATION_RIG': str(self.rig),
                    'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
             remaining = self.budget_s - (perf_counter()-started)
             if remaining <= 0:

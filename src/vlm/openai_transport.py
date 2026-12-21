@@ -62,6 +62,8 @@ def _strict_schema(schema):
 
 
 class OpenAIContentClient:
+    meters_responses = True
+
     def __init__(self, *, api_key=None, timeout_ms=45000, client=None):
         if not math.isfinite(timeout_ms) or timeout_ms <= 0:
             raise ValueError("positive OpenAI timeout required")
@@ -100,7 +102,8 @@ class OpenAIContentClient:
         maximum = _get(config, "max_output_tokens")
         if maximum:
             request["max_output_tokens"] = maximum
-        response = self._client.responses.create(**request)
+        from ..ai_meter import metered
+        response = metered(model, lambda: self._client.responses.create(**request))
         if response.status != "completed":
             raise ValueError("incomplete OpenAI response")
         for item in response.output:

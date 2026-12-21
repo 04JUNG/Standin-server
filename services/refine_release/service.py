@@ -93,7 +93,9 @@ def execute(pose_id, image, expected_bvh=None, bvh_bytes=None):
             bvh_bytes = Path(expected_bvh).read_bytes()
         case = prepare_original(pose_id, bvh_bytes, image, job/"assets", cfg)
         command = [sys.executable, str(Path(__file__).parent/"runtime/run_minute.py"), "--assets", str(job/"assets"), "--out", str(job/"run"), "--case", case, "--extractor-checkout", cfg["REFINE_EXTRACTOR_CHECKOUT"], "--model-manifest", cfg["REFINE_MODEL_MANIFEST"]]
-        env = dict(os.environ, REFINE_BLENDER=cfg["blender"], REFINE_MANAGED_PROCESS="1")
+        from src.ai_meter import child_env
+        env = dict(os.environ, **child_env(), REFINE_BLENDER=cfg["blender"], REFINE_MANAGED_PROCESS="1")
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get("PYTHONPATH", "")
         with (job/"worker.log").open("w") as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
             try: code = process.wait(timeout=float(os.getenv("REFINE_RELEASE_TIMEOUT", "300")))

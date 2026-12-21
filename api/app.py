@@ -317,6 +317,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Standin Pose Pipeline", version="0.2.2", lifespan=lifespan)
+from src.ai_meter import metering_context
+app.middleware('http')(metering_context)
 app.add_middleware(HandSkinMiddleware)
 
 
