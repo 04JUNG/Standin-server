@@ -21,6 +21,7 @@ on:
       - "scripts/**"
       - "tests/**"
       - "!tests/converter/**"
+  workflow_call:
   workflow_dispatch:
 
 permissions:

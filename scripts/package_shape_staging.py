@@ -4,7 +4,7 @@
         --runtime standin-body-0.7.1=<male .ssr> --runtime standin-female-body-0.3.2=<female .ssr> \
         --bake-qa <verify_shape_bake out> --version shape-20261016-v1 [--upload]
 
-Upload is opt-in. This command never updates ECS, production, or existing keys.
+Upload is opt-in. This command never updates production, or existing keys.
 
 Checks before anything is written:
 * every bake run in --bake-qa passed (and complete pose-matched inspect_shape_bake.py evidence required);
@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT))
 from converter.shape_spec import load_registry  # noqa: E402
 from scripts.shape_inspection_metrics import require_inspection
 
-BUCKET = 'standinstagingapp-assetsbucket5cb76180-fiwlikrhl1sk'
+import os
+BUCKET = os.getenv('R2_STAGING_BUCKET')
 DEPLOY = '/app/body-staging/'
 
 
@@ -41,13 +42,18 @@ def runtime_header(path):
 
 
 def publish(package, files, digest, prefix):
-    for f in files:
-        subprocess.run(['aws', 's3api', 'put-object', '--bucket', BUCKET, '--key', prefix + '/' + f['path'], '--body', str(package / f['path']), '--if-none-match', '*'], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(['aws', 's3api', 'put-object', '--bucket', BUCKET, '--key', prefix + '/manifest.json', '--body', str(package / 'manifest.json'), '--if-none-match', '*', '--content-type', 'application/json'], check=True, stdout=subprocess.DEVNULL)
+    import boto3
+    if not BUCKET or not os.getenv('AWS_ENDPOINT_URL_S3'):
+        raise ValueError('Configure R2_STAGING_BUCKET and AWS_ENDPOINT_URL_S3')
+    client = boto3.client('s3')
+    for f in files + [{'path': 'manifest.json'}]:
+        with (package / f['path']).open('rb') as body:
+            client.put_object(Bucket=BUCKET, Key=prefix + '/' + f['path'], Body=body,
+                              IfNoneMatch='*', ContentType='application/json' if f['path'].endswith('.json') else 'application/octet-stream')
     with tempfile.TemporaryDirectory(prefix='shape-s3-verify-') as tmp:
         for f in files + [{'path': 'manifest.json', 'size': (package / 'manifest.json').stat().st_size, 'sha256': digest}]:
             p = Path(tmp) / 'object'
-            subprocess.run(['aws', 's3api', 'get-object', '--bucket', BUCKET, '--key', prefix + '/' + f['path'], str(p)], check=True, stdout=subprocess.DEVNULL)
+            client.download_file(BUCKET, prefix + '/' + f['path'], str(p))
             assert p.stat().st_size == f['size'] and sha(p.read_bytes()) == f['sha256'], f['path']
     return {'bucket': BUCKET, 'prefix': prefix, 'objects_verified': len(files) + 1, 'all_sizes_and_sha256_match': True, 'manifest_sha256': digest}
 

@@ -1,38 +1,4 @@
-"""포즈 라이브러리 배포 — 검증 → 압축 → 업로드 → 추론 서비스 재기동 → 확인.
-
-추론 서버 담당자가 명령 하나로 끝내기 위한 스크립트.
-
-    python scripts/build_pose_bundle.py baseline \
-        --source data/_s3/pose-library-v1.tar.gz --out data/bundles/next
-    python scripts/deploy_pose_library.py data/bundles/next      # 배포
-    python scripts/deploy_pose_library.py data/bundles/next -n   # 검증만(업로드하지 않음)
-    python scripts/deploy_pose_library.py --rollback     # 직전 번들로 되돌리기
-
-번들에는 `library_manifest.json`(내용 해시에서 만든 `lib-YYYYMMDD-<hash8>` 버전)이 있어야
-한다. S3 key가 고정이라 이것 없이는 어느 번들이 답했는지 알 수 없다. manifest 없는 옛
-번들을 꼭 올려야 하면 `--allow-no-manifest`를 쓴다. 흐름은 `docs/POSE_LIBRARY_BUNDLE.md`.
-
-왜 이 저장소에 있나:
-    검증이 서버 상수(`repo.FEATURE_VERSION` · `schema.View` · `thumbnails.THUMBNAIL_VIEWS`)를
-    그대로 import 한다. 규격이 바뀌면 검증도 같이 따라가므로 "검증은 통과했는데 서버는
-    거부"가 구조적으로 생기지 않는다. 상수를 복사해 두면 조용히 어긋난다.
-
-권한:
-    `standin-inference-operator` 정책만으로 동작한다.
-      s3:PutObject · s3:GetObject(Version) · s3:ListBucketVersions(pose-library/*)
-      ecs:UpdateService · ecs:DescribeServices
-    DescribeTasks·CloudWatch 로그 읽기 권한은 필요하지 않다(아래 '성공 판정').
-
-성공 판정:
-    추론 서버 `/healthz`는 `pose_count == 0`이면 503을 반환하고(api/app.py), ECS 컨테이너
-    헬스체크가 그 응답으로 태스크를 판정한다. 따라서 **서비스 안정화 성공 = 새 번들이
-    실제로 파싱되어 비어 있지 않게 로드됐다는 증거**다. 로그를 따로 뒤질 필요가 없다.
-
-Fargate 컨테이너의 로컬 파일은 태스크 교체 시 사라진다. 서버에 파일을 직접 복사하지 않고,
-항상 S3 고정 경로에 올린 뒤 서비스를 재기동한다.
-"""
-from __future__ import annotations
-
+"""Validate and package the pose library. Publish immutable objects to Cloudflare R2."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -41,7 +7,6 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
-import time
 import unicodedata
 from pathlib import Path
 
@@ -73,13 +38,8 @@ from src.repo import FEATURE_VERSION
 from src.schema import View
 from src.thumbnails import THUMBNAIL_VIEWS, thumbnail_filename
 
-# ── 배포 대상. 관리자가 알려준 값이 다르면 env로 덮어쓴다 ──────────────
-BUCKET = os.getenv("POSE_LIBRARY_BUCKET", "standinapp-assetsbucket5cb76180-rhs7xpvmvhbo")
-KEY = os.getenv("POSE_LIBRARY_KEY", "pose-library/v1.tar.gz")  # 서버가 읽는 고정 경로
-CLUSTER = os.getenv("ECS_CLUSTER", "StandinApp-ClusterEB0386A7-YtBcZrnPfn06")
-SERVICE = os.getenv("ECS_SERVICE", "StandinApp-InferenceService1C7A7625-KPZkcW87EjUE")
-REGION = os.getenv("AWS_REGION", "ap-northeast-2")
-PROFILE = os.getenv("AWS_PROFILE", "standin-inference")
+BUCKET = os.getenv("POSE_LIBRARY_BUCKET")
+KEY = os.getenv("POSE_LIBRARY_KEY")
 
 # 번들 루트에 담는 것. data/ 안의 다른 파일이 딸려 올라가지 않도록 명시적으로 고정한다.
 # index.pkl은 넣지 않는다 — 서버는 읽지 않고(scripts/run_demo.py만 쓴다), 남겨 두면
@@ -117,7 +77,7 @@ def validate(data_dir: Path, allow_missing_thumbs: bool = False, *,
 
     각 항목은 서버 코드의 어느 지점이 그것을 강제하는지 대응된다. 여기서 막지 못하면
     번들이 S3에 올라간 뒤 태스크 기동 시점에야 실패하는데, 번들은 태스크 정의 밖에 있어서
-    ECS circuit breaker 롤백으로도 되돌릴 수 없다. 개인정보는 더 나쁘다 — 자산 버킷은
+    컨테이너 롤백으로도 되돌릴 수 없다. 개인정보는 더 나쁘다 — 자산 버킷은
     버전 관리라 한 번 올라가면 이전 버전에 남는다.
     """
     db_path = data_dir / BUNDLE_DB
@@ -461,63 +421,8 @@ def make_archive(data_dir: Path, out_path: Path) -> int:
     return out_path.stat().st_size
 
 
-# ── 3~5. AWS ───────────────────────────────────────────────────────────
-def _clients():
-    try:
-        import boto3
-    except ImportError as e:
-        raise DeployError("boto3가 필요합니다: pip install boto3") from e
-
-    from botocore.exceptions import ProfileNotFound
-    try:
-        session = boto3.Session(profile_name=PROFILE, region_name=REGION)
-        session.get_credentials()
-    except ProfileNotFound:
-        print(f"      (프로필 '{PROFILE}' 없음 → 기본 자격증명 사용)")
-        session = boto3.Session(region_name=REGION)
-    return session.client("s3"), session.client("ecs")
-
-
-def _current_version(s3) -> str | None:
-    """지금 올라가 있는 번들의 VersionId. 롤백 안내에 쓴다."""
-    try:
-        return s3.head_object(Bucket=BUCKET, Key=KEY).get("VersionId")
-    except Exception:
-        return None
-
-
-def restart_and_wait(ecs, timeout_min: int, step_restart: str, step_wait: str) -> None:
-    """새 태스크를 띄운다. 태스크는 기동하면서 S3의 최신 번들을 내려받는다."""
-    ecs.update_service(cluster=CLUSTER, service=SERVICE, forceNewDeployment=True)
-    print(f"[{step_restart}] 추론 서비스 재기동      force-new-deployment")
-
-    attempts = max(1, int(timeout_min * 60 / 15))
-    print(f"[{step_wait}] 안정화 대기            최대 {timeout_min}분", flush=True)
-    started = time.time()
-    waiter = ecs.get_waiter("services_stable")
-    try:
-        waiter.wait(cluster=CLUSTER, services=[SERVICE],
-                    WaiterConfig={"Delay": 15, "MaxAttempts": attempts})
-    except Exception as e:
-        raise DeployError(
-            f"안정화에 실패했습니다({e}).\n"
-            "  새 태스크가 헬스체크를 통과하지 못했습니다. 이전 태스크가 계속 서비스 중이라\n"
-            "  장애는 아니지만, 새 번들은 적용되지 않았습니다.\n"
-            "  → 되돌리기: python scripts/deploy_pose_library.py --rollback"
-        ) from e
-    print(f"      완료                   {int(time.time() - started)}초")
-
-
-def _report_success(prev_version: str | None) -> None:
-    print("\n배포 완료 — 새 태스크가 헬스체크를 통과했습니다.")
-    print("  /healthz는 포즈가 0개면 503을 주므로, 통과 = 새 번들이 로드됐다는 뜻입니다.")
-    if prev_version:
-        print(f"  직전 번들 VersionId: {prev_version}")
-    print("  되돌리려면: python scripts/deploy_pose_library.py --rollback")
-
-
 def append_deploy_log(path: Path, entry: dict) -> None:
-    """배포·롤백 한 건을 JSONL 한 줄로 남긴다. 어느 S3 버전이 어느 library_version인지의 기록이다."""
+    """R2 업로드 한 건을 JSONL 한 줄로 남긴다."""
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"at": datetime.now(timezone.utc).isoformat(), "bucket": BUCKET, "key": KEY, **entry}
     with path.open("a", encoding="utf-8") as handle:
@@ -530,7 +435,7 @@ def cmd_deploy(args) -> None:
     if not data_dir.is_dir():
         raise DeployError(f"폴더가 아닙니다: {data_dir}")
 
-    print(f"[1/5] 번들 검증              ({data_dir})")
+    print(f"[1/3] 번들 검증              ({data_dir})")
     summary = validate(data_dir, args.allow_missing_thumbs,
                        allow_no_manifest=args.allow_no_manifest,
                        skip_gate_reason=args.reason if args.skip_gate else None)
@@ -553,79 +458,28 @@ def cmd_deploy(args) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "v1.tar.gz"
         size = make_archive(data_dir, archive)
-        print(f"[2/5] 압축                   {size / 1024 / 1024:.1f} MiB")
-
-        s3, ecs = _clients()
-        prev = _current_version(s3)
-        s3.upload_file(str(archive), BUCKET, KEY)
-        print(f"[3/5] 업로드                 s3://{BUCKET}/{KEY}")
-        log_entry.update(previous_version_id=prev, version_id=_current_version(s3))
-
-    try:
-        restart_and_wait(ecs, args.timeout_min, "4/5", "5/5")
-    except DeployError:
-        append_deploy_log(Path(args.log), {**log_entry, "result": "restart_failed"})
-        raise
-    append_deploy_log(Path(args.log), {**log_entry, "result": "stable"})
-    _report_success(prev)
-
-
-def cmd_rollback(args) -> None:
-    s3, ecs = _clients()
-    print("[1/4] 직전 번들 찾기")
-    versions = s3.list_object_versions(Bucket=BUCKET, Prefix=KEY).get("Versions", [])
-    versions = [v for v in versions if v["Key"] == KEY]
-    versions.sort(key=lambda v: v["LastModified"], reverse=True)
-    if len(versions) < 2:
-        raise DeployError("되돌릴 이전 버전이 없습니다(S3에 버전이 1개뿐입니다).")
-
-    target = versions[1]
-    print(f"      → {target['LastModified']:%Y-%m-%d %H:%M} · "
-          f"{target['Size'] / 1024 / 1024:.1f} MiB · {target['VersionId']}")
-    if not args.yes:
-        if input("      이 번들로 되돌립니다. 계속할까요? [y/N] ").strip().lower() != "y":
-            print("취소했습니다. 아무 것도 바꾸지 않았습니다.")
-            return
-
-    s3.copy_object(Bucket=BUCKET, Key=KEY,
-                   CopySource={"Bucket": BUCKET, "Key": KEY, "VersionId": target["VersionId"]})
-    print("[2/4] 복원 완료")
-    log_entry = {"action": "rollback", "restored_from_version_id": target["VersionId"],
-                 "previous_version_id": versions[0]["VersionId"],
-                 "version_id": _current_version(s3)}
-    try:
-        restart_and_wait(ecs, args.timeout_min, "3/4", "4/4")
-    except DeployError:
-        append_deploy_log(Path(args.log), {**log_entry, "result": "restart_failed"})
-        raise
-    append_deploy_log(Path(args.log), {**log_entry, "result": "stable"})
-    print("\n롤백 완료 — 새 태스크가 헬스체크를 통과했습니다.")
-    print("  manifest 없는 옛 번들로 돌아갔다면 서버는 POSE_LIBRARY_VERSION(env)을 보고합니다.")
+        print(f"[2/3] 압축 {size / 1024 / 1024:.1f} MiB")
+        from urllib.parse import urlparse
+        import boto3
+        endpoint = urlparse(os.getenv("AWS_ENDPOINT_URL_S3", ""))
+        if not (BUCKET and KEY and endpoint.scheme == "https"
+                and (endpoint.hostname or "").endswith(".r2.cloudflarestorage.com")):
+            raise DeployError("Set POSE_LIBRARY_BUCKET, POSE_LIBRARY_KEY and the R2 AWS_ENDPOINT_URL_S3")
+        with archive.open("rb") as body:
+            boto3.client("s3").put_object(Bucket=BUCKET, Key=KEY, Body=body, IfNoneMatch="*")
+        append_deploy_log(Path(args.log), log_entry)
+        print(f"[3/3] R2 업로드 완료. 적용할 때 Compose의 POSE_LIBRARY_URI를 s3://{BUCKET}/{KEY}로 변경하세요.")
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(
-        description="포즈 라이브러리를 검증하고 추론 서버에 배포한다.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="예시:\n"
-               "  python scripts/build_pose_bundle.py baseline \\\n"
-               "      --source data/_s3/pose-library-v1.tar.gz --out data/bundles/next\n"
-               "  python scripts/deploy_pose_library.py data/bundles/next --dry-run\n"
-               "  python scripts/deploy_pose_library.py data/bundles/next\n"
-               "  python scripts/deploy_pose_library.py --rollback\n",
-    )
+    p = argparse.ArgumentParser(description="포즈 라이브러리 검증 및 R2 새 객체로 업로드")
     p.add_argument("data_dir", nargs="?", default="data",
                    help="poses.db · library_manifest.json · bvh/ · thumbs/ 가 있는 번들 폴더 "
                         "(기본: data)")
     p.add_argument("-n", "--dry-run", action="store_true",
                    help="검증만 하고 업로드하지 않는다")
-    p.add_argument("--rollback", action="store_true",
-                   help="S3의 직전 번들로 되돌리고 재기동한다")
     p.add_argument("--allow-missing-thumbs", action="store_true",
                    help="썸네일 누락을 실패로 보지 않는다(썸네일이 조용히 사라집니다)")
-    p.add_argument("--timeout-min", type=int, default=10,
-                   help="안정화 대기 시간(분, 기본 10)")
-    p.add_argument("-y", "--yes", action="store_true", help="롤백 확인 프롬프트 생략")
     p.add_argument("--allow-no-manifest", action="store_true",
                    help="library_manifest.json 없는 옛 번들도 올린다(어느 번들이 답했는지 "
                         "기록이 끊깁니다)")
@@ -639,7 +493,7 @@ def main() -> int:
         p.error("--skip-gate에는 --reason이 필요합니다")
 
     try:
-        cmd_rollback(args) if args.rollback else cmd_deploy(args)
+        cmd_deploy(args)
     except DeployError as e:
         sys.stdout.flush()   # 로그로 리다이렉트해도 검증 결과 뒤에 오도록
         print(f"\n중단합니다. {e}", file=sys.stderr)

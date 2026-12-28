@@ -460,7 +460,7 @@ def semantic_search_route(req: SemanticTextRequest):
 @app.get("/healthz")
 def healthz():
     # 라이브러리가 비면 후보를 하나도 못 내므로 healthy로 보고하지 않는다.
-    # ECS/ALB가 이 응답으로 태스크 교체를 판단한다.
+    # Compose가 이 응답으로 컨테이너 상태를 확인한다.
     pose_count = STATE.get("pose_count", 0)
     capability = _refine_capability()
     ok = "pipeline" in STATE and pose_count > 0 and capability["config_valid"]
@@ -502,9 +502,9 @@ def healthz():
 
 @app.get("/ops/metrics")
 def ops_metrics():
-    """분 단위 롤업을 그대로 내보낸다(계획 3단계). BFF가 1분마다 긁어 RDS에 넣는다.
+    """분 단위 롤업을 그대로 내보낸다(계획 3단계). BFF가 1분마다 긁어 PostgreSQL에 넣는다.
 
-    ⚠ 내부 전용이다. 이 서비스는 무인증이라 ALB에 붙지 않으며 Cloud Map 내부 DNS로만
+    ⚠ 내부 전용이다. 이 서비스는 무인증이라 외부에 노출하지 않으며 Compose 내부 DNS로만
       닿는다(README의 공개 경계 원칙). 여기에 개인정보는 담지 않는다 — 카운트와
       라우트 패턴뿐이다.
 

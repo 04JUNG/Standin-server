@@ -1,5 +1,6 @@
 # Preserve the exact CSP/body export image already serving staging.
-FROM 136889124221.dkr.ecr.ap-northeast-2.amazonaws.com/standin/converter@sha256:b60b78bffadab4cc07ed71ef33cd8dcecd3a1eac3e04c846fe57a24a27782898
+ARG BASE_IMAGE=standin-converter:local
+FROM ${BASE_IMAGE}
 
 # Fail rather than replace an unexpected API distribution. Geometry workers and
 # the installed CSP exporters remain byte-for-byte unchanged in the base image.

@@ -91,7 +91,7 @@ def configure_structured_logging(
     logger: logging.Logger = LOGGER,
     environ: dict[str, str] | os._Environ[str] | None = None,
 ) -> None:
-    """Make converter JSON records visible as one-line CloudWatch messages."""
+    """Make converter JSON records visible as one-line container logs."""
 
     values = os.environ if environ is None else environ
     level_name = values.get("CONVERTER_LOG_LEVEL", "INFO").upper()

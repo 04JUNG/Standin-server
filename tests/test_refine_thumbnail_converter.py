@@ -330,12 +330,9 @@ def test_env_example_and_deploy_workflow_carry_the_converter_url():
     env_example = (root / ".env.example").read_text(encoding="utf-8")
     assert "REFINE_THUMBNAIL_RENDERER=" in env_example
     assert "REFINE_THUMBNAIL_CONVERTER_URL=" in env_example
-    workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    assert "Verify refine thumbnail converter URL" in workflow
-    assert 'select(.name == "REFINE_THUMBNAIL_CONVERTER_URL"' in workflow
-    # 주소는 infra 소유(task definition). 워크플로가 vars로 덮어쓰지 않는다.
-    assert "REFINE_THUMBNAIL_CONVERTER_URL=${{" not in workflow
-    assert "REFINE_THUMBNAIL_RENDERER=${{ vars.REFINE_THUMBNAIL_RENDERER || 'converter' }}" in workflow
+    # Service URLs stay in the private Contabo Compose configuration.
+    workflow = (root / ".github/workflows/contabo.yml").read_text(encoding="utf-8")
+    assert "REFINE_THUMBNAIL_CONVERTER_URL" not in workflow
 
 
 if __name__ == "__main__":

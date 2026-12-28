@@ -1,11 +1,6 @@
-# v4 scene worker: staging handoff (Draft)
+# Optional private scene worker
 
-This service runs `src.scene_refinement` separately from inference `/analyze`
-and Converter. Inference deployments do not deploy it. The registered **Deploy
-converter** workflow can explicitly delegate a manual `develop` run to the worker
-workflow; its default target and automatic Converter deployments are unchanged.
-This change prepares a dedicated image and an explicit staging workflow. It does
-not provision AWS resources or enable the BFF feature.
+This worker is built for CI only. It is excluded from the production Compose rollout.
 
 ## What this PR provides
 
@@ -15,8 +10,6 @@ not provision AWS resources or enable the BFF feature.
   Blender version/build/rig, CLIP inference and HumanArt startup probe passed).
 - Hash-bound release inventory covering catalog, **all referenced BVHs**, rig,
   head calibration, CLIP snapshot and HumanArt manifest/weights.
-- Dedicated ECS task/service examples and a manual **develop → staging only**
-  build/deploy workflow. No automatic push/main/production rollout.
 - Authenticated plan/build admission: one job including upload at a time; HTTP
   cancellation keeps the slot reserved until its native thread actually stops.
 
@@ -30,7 +23,7 @@ contract is unchanged; see `src/scene_refinement/README.md`.
 **Status update 2026-10-29:** the candidate-only inventory below is historical.
 PR #146 records `scene-v4-20261029-staging-002` full-release upload and Linux
 startup verification. See [the current transport/status boundary](scene-camera-transport-v1.md).
-Do not interpret that record as proof of a running AWS service or CSP acceptance.
+Do not interpret that record as proof of a running service or CSP acceptance.
 
 The locally tested HumanArt bundle is `candidate`, its `license_review` is
 `pending`, and its calibration profile hash is not pinned. It remains experimental.
@@ -96,17 +89,9 @@ metadata, not licensing/legal provenance. Every regular file must be inventoried
 extra files, changed weights, stale BVHs, path escapes and symlinks fail startup.
 The release owner must keep the directory immutable during the task lifetime.
 
-Provision a dedicated EFS access point with read-only IAM access for the task role
-and mount `/scene-assets` read-only. UID 10001 must be able to read the release.
-The task execution role needs permission to fetch the two configured secrets,
-ECR image and CloudWatch logs. Do not put keys in GitHub Variables or image layers.
-No runtime asset downloader or automatic asset upload is included.
+Mount the approved release read-only at /scene-assets for UID 10001. Keep credentials out of the image.
 
-## Task configuration
-
-Start with `deploy/ecs/scene-worker-task-definition.example.json` and replace all
-placeholders in the **infrastructure repository**. Values are NOT automatically
-injected from GitHub Variables into ECS environment fields.
+## Private container configuration
 
 | Task setting | Value |
 | --- | --- |
@@ -117,7 +102,7 @@ injected from GitHub Variables into ECS environment fields.
 | `SCENE_VLM_PROVIDER` | `gemini` |
 | `SCENE_VLM_MODEL` | explicit approved model ID |
 | `SCENE_REFINEMENT_TOKEN` | ECS secret, random 32+ chars, same value used by BFF |
-| `GEMINI_API_KEY` | separate ECS secret |
+| `GEMINI_API_KEY` | private runtime secret |
 
 Image defaults bind `0.0.0.0:8002`, set the Blender path and private scratch root,
 force offline HF loading and use one API process. The worker sets its own
@@ -126,72 +111,7 @@ calibration. This does not change `/analyze` routing or require changing its
 `POSE_BACKEND`/`POSE_MODEL_VARIANT`. The prior individual SCENE_* asset paths are
 replaced by the single release manifest in the dedicated entrypoint.
 
-Initial sizing is **4 vCPU / 8 GiB, not load validated**. Use private subnets;
-allow inbound TCP8002 only from BFF's security group. EFS needs its own NFS rules;
-Gemini needs outbound access through the existing approved egress. No public ALB
-or client access. Register a private Cloud Map DNS name, for example
-`scene-worker.<your-staging-namespace>`; the namespace/address must be created
-and verified by infra, not guessed from this example.
-
-Use `scene-worker-service.example.json` as input to infra. Desired count **1**,
-no autoscaling, one process, deployment maximum100/minimum0 initially. Plans live
-in memory; plan and build must reach the same process. A rolling replacement or
-restart invalidates outstanding plans and requires a new review. This deployment
-configuration deliberately has a short outage during replacement. BFF receipts
-also need their own affinity/shared storage, which this PR does not change.
-ECS health check must use **`/readyz`**, not `/healthz`. Set readiness grace/start
-period300s; measure cold EFS hashing/model load before choosing rollout thresholds.
-
-## Build and deploy
-
-Local Linux Docker build (no assets/credentials in context):
-
-```sh
-docker build --platform linux/amd64 -f Dockerfile.converter -t standin-converter:scene-base .
-docker build --platform linux/amd64 -f Dockerfile.scene-worker -t standin-scene:local .
-```
-
-GitHub staging Environment variables:
-
-- `SCENE_AWS_DEPLOY_ROLE`: dedicated OIDC deploy role.
-- `AWS_REGION`: staging region.
-- `SCENE_ECS_CLUSTER`, `SCENE_ECS_SERVICE`: dedicated, already provisioned service.
-
-Create ECR repository `standin/scene-worker`, IAM roles, logs, EFS release, secrets,
-private DNS and ECS service first. Keep infrastructure configuration in its owning
-repo. The workflow checks the existing task/service and refuses an inference or
-Converter task, missing required settings or non-singleton deployment.
-
-After the deployment changes are reviewed and merged into `develop`, open the
-registered **Deploy converter** workflow, choose **Run workflow**, and select:
-
-- Branch: `develop`
-- `target`: `scene-worker`
-- `deploy_staging`: `true` to update the existing staging service
-
-The entry point is `.github/workflows/converter-deploy.yml`. It calls
-`scene-worker-deploy.yml` from the **same commit**, using `workflow_call`.
-This avoids registering a new manual workflow on the default branch; no `main`
-change is required. Worker selection skips the Converter job even if automatic
-Converter deployment is enabled. A push or a manual run on `main`/another branch
-cannot select the worker deployment. The callee also checks `develop` and binds
-its own `staging` environment and dedicated `SCENE_*` variables/OIDC role.
-
-The direct **Build or deploy scene worker (staging only)** entry point remains
-available only if it has been registered on the default branch. Both entry points
-use the same worker concurrency group and preflight checks.
-
-`deploy_staging=false` uploads only the
-commit-tagged image. `true` requires the ECS target and updates only that service,
-then waits for ECS health/stability. It preserves task environment/secrets/mounts.
-The repository must use fully immutable tags. A retry of the same commit reuses
-its existing ECR image instead of overwriting the tag; only ImageNotFound allows
-a first build. Permission/network/repository errors stop the workflow. Both new
-and reused images are pulled by their resolved digest and dependency-checked,
-and ECS receives that digest rather than a movable tag.
-There is no automatic production deployment. Rollback uses the previously approved
-task/image and matching immutable release; outstanding plans must be recreated.
-Do not run deploy before the asset/infra checklist above is complete.
+Use a private service on port 8002 with one process. Plan and build must reach that same process. A restart invalidates outstanding plans. Check /readyz after model warm-up.
 
 ## BFF connection and smoke
 

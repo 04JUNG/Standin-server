@@ -1,9 +1,4 @@
-"""Real image/model/library preflight. No VLM request, ECS write or export.
-
-Uses the same provisioning and resource builder as API lifespan. VLM secret
-references are validated separately in prepare_fullbody_deployment, not fetched
-or replaced with dummy keys here. This is not an end-to-end VLM accuracy test.
-"""
+"""Local image, model and library preflight without remote model calls."""
 import json
 import os
 from pathlib import Path

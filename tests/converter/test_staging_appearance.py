@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from converter import skin_spec, outline_spec
-from scripts.prepare_staging_anatomy import RELEASE
+RELEASE = json.loads((Path(__file__).resolve().parents[2] / 'config/staging-anatomy-release.json').read_text(encoding='utf-8'))
 from scripts.staging_body_assets_init import install
 
 

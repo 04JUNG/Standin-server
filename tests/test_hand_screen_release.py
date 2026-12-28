@@ -7,7 +7,6 @@ import tarfile
 import pytest
 
 from scripts.install_hand_screen_release import install
-from scripts.prepare_hand_screen_release_deployment import prepare, ROOT, INIT
 from scripts.prevalidate_hand_screen_batch import fixtures
 from scripts.prevalidate_hand_screen_batch import inspect_one
 from scripts.assemble_hand_screen_release import assemble
@@ -30,17 +29,6 @@ def release(tmp_path):
         HAND_SCREEN_RELEASE_ROOT=str(tmp_path/'installed'))
     objects = {key: blob, key.replace('manifest.json', 'catalog.json'): raw}
     return objects, env, value
-
-
-def task():
-    return dict(family='StandinStagingAppInferenceTaskExample',cpu='1024',memory='6144',
-        taskRoleArn='preserved-role',volumes=[dict(name='body-assets',host={})],
-        containerDefinitions=[dict(name='inference',image='old-image',
-            environment=[dict(name='HAND_SKIN_SCREEN_CONCURRENCY',value='2')],
-            secrets=[dict(name='GEMINI_API_KEY',valueFrom='preserved-reference')],
-            dependsOn=[dict(containerName='body-assets-init',condition='SUCCESS')],
-            mountPoints=[dict(sourceVolume='body-assets',containerPath='/app/body-staging',readOnly=True)]),
-            dict(name='body-assets-init',image='unchanged-initializer')])
 
 
 def test_verified_release_installs_read_only(tmp_path):
@@ -67,66 +55,6 @@ def test_bad_release_never_publishes_a_catalog(tmp_path,problem):
     else:env['HAND_SCREEN_RELEASE_MANIFEST_SHA256']='0'*64
     with pytest.raises(ValueError):install(lambda k,limit:objects[k],env)
     assert not (tmp_path/'installed/catalog.json').exists()
-
-
-@pytest.mark.parametrize('enabled',['0','1'])
-def test_task_waits_for_initializer_and_runtime_mount_is_read_only(tmp_path,enabled):
-    objects,env,value=release(tmp_path);before=task();original=deepcopy(before)
-    after=prepare(before,key=env['HAND_SCREEN_RELEASE_MANIFEST_KEY'],
-        manifest_sha256=env['HAND_SCREEN_RELEASE_MANIFEST_SHA256'],
-        manifest_raw=objects[env['HAND_SCREEN_RELEASE_MANIFEST_KEY']],
-        image='136889124221.dkr.ecr.ap-northeast-2.amazonaws.com/standin/inference:'+'a'*40,enabled=enabled)
-    assert before==original
-    assert after['cpu']==before['cpu'] and after['memory']==before['memory']
-    target=after['containerDefinitions'][0]
-    assert target['image']==before['containerDefinitions'][0]['image']
-    assert target['secrets']==before['containerDefinitions'][0]['secrets']
-    assert dict(containerName=INIT,condition='SUCCESS') in target['dependsOn']
-    assert dict(sourceVolume='hand-screen-release',containerPath=ROOT,readOnly=True) in target['mountPoints']
-    settings={r['name']:r['value'] for r in target['environment']}
-    assert settings['HAND_SKIN_SCREEN_CONCURRENCY']=='2'
-    assert ('HAND_SKIN_PREVALIDATED_PATH' in settings)==(enabled=='1')
-    assert after['containerDefinitions'][1]==before['containerDefinitions'][1]
-    rolled_back=prepare(after,enabled='0')
-    assert rolled_back==before
-
-
-def test_empty_settings_preserve_task_exactly():
-    assert prepare(task())==task()
-
-
-@pytest.mark.parametrize('problem',[None,'tampered','missing_pin'])
-def test_cli_accepts_pinned_manifest_without_deploy_role_s3_access(tmp_path,monkeypatch,problem):
-    import boto3
-    from scripts.prepare_hand_screen_release_deployment import main
-    objects,env,_=release(tmp_path)
-    key=env['HAND_SCREEN_RELEASE_MANIFEST_KEY']
-    inline=objects[key].decode()
-    if problem=='tampered':inline+=' '
-    for name in ['HAND_SCREEN_RELEASE_MANIFEST_KEY','HAND_SCREEN_RELEASE_MANIFEST_SHA256']:
-        monkeypatch.setenv(name,env[name])
-    if problem=='missing_pin':monkeypatch.delenv('HAND_SCREEN_RELEASE_MANIFEST_SHA256')
-    monkeypatch.setenv('HAND_SCREEN_RELEASE_MANIFEST_JSON',inline)
-    monkeypatch.setenv('HAND_SCREEN_PREVALIDATION_ENABLED','0')
-    monkeypatch.setattr(boto3,'client',lambda *_args,**_kwargs:pytest.fail('deploy role must not need S3'))
-    target=tmp_path/'task.json';original=json.dumps(task());target.write_text(original)
-    monkeypatch.setattr('sys.argv',['prepare',str(target),'--image',
-        '136889124221.dkr.ecr.ap-northeast-2.amazonaws.com/standin/inference:'+'a'*40,
-        '--environment','staging'])
-    if problem:
-        with pytest.raises(ValueError):main()
-        assert target.read_text()==original
-    else:
-        main()
-        result=json.loads(target.read_text())
-        assert any(c['name']==INIT for c in result['containerDefinitions'])
-        assert all(not row['name'].startswith('HAND_SKIN_PREVALIDATED')
-            for row in result['containerDefinitions'][0]['environment'])
-
-
-def test_production_task_cannot_be_enabled(tmp_path):
-    value=task();value['family']='StandinAppInferenceTaskProduction'
-    with pytest.raises(ValueError):prepare(value,enabled='1')
 
 
 def test_streamed_extraction_pins_archive_and_does_not_extract_thumbnails(tmp_path):

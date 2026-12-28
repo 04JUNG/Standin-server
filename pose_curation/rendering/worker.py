@@ -1,4 +1,4 @@
-"""Blender entry point. Communicates through JSON files, never HTTP or AWS."""
+"""Blender entry point. Communicates through JSON files, never network requests."""
 from __future__ import annotations
 
 import json
