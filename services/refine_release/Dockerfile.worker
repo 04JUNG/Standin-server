@@ -6,6 +6,7 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN rm -rf /app/services/refine_release
 COPY services/refine_release /app/services/refine_release
+COPY src/ai_meter.py /app/src/ai_meter.py
 # External private bundle: extractor checkout + source pin, model pin/weights,
 # hash-pinned source body and env.json. No prepared pose assets, registry, roughs or secrets.
 COPY rc4-bundle /opt/rc4
