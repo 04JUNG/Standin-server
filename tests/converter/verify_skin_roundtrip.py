@@ -30,9 +30,10 @@ def main():
     png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+b'\xfa\xdf\xca'*2)*2))+chunk(b'IEND',b'')
     # Asset stub only, never a certification override or public/API acceptance.
     worker.checked_asset=lambda *args:(asset,uv,png)
-    job=dict(character_id='synthetic-not-supported',character_sha256='c'*64,skin=dict(version='fbx-skin-v1',id='flesh'))
+    job=dict(character_id='synthetic-not-supported',character_sha256='c'*64,output_scope='full',
+             skin=dict(version='fbx-skin-v1',id='flesh'))
     expected,_,manifest,*_=worker.expected_tree(source,job);valid=out/'valid.fbx';write(valid,expected,version)
-    worker.verify_tree(source,valid,job);errors,final=worker.verify_import(source,valid,asset,uv,png)
+    worker.verify_tree(source,valid,job);errors,final=worker.verify_import(source,valid,asset,uv,png,job['output_scope'])
     actual,_=tree(valid);objects=one(actual,b'Objects').elems
     geom=next(e for e in objects if e.id==b'Geometry' and e.props[2]==b'Mesh')
     video=next(e for e in objects if e.id==b'Video');newmat=next(e for e in objects if e.id==b'Material' and e.props[1].startswith(PREFIX))
