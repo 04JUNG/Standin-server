@@ -23,9 +23,10 @@ MAX_MODEL_BYTES = 8 * 1024 * 1024
 
 def model_revision() -> str:
     # Source edits and frozen runtime changes invalidate precomputed assets.
-    source = Path(__file__).read_bytes().replace(b"\r\n", b"\n")
-    fingers = Path(__file__).with_name("source_fingers.py").read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha256(source + fingers + SOLVER_MANIFEST_SHA256.encode()
+    root = Path(__file__).parent
+    source = b"".join((root / name).read_bytes().replace(b"\r\n", b"\n") for name in
+                      ("preview_model.py", "source_fingers.py", "reviewed_source_fingers.py", "body_material.py"))
+    return hashlib.sha256(source + SOLVER_MANIFEST_SHA256.encode()
                           + EXPECTED_BLENDER_BUILD_HASH.encode()).hexdigest()
 
 

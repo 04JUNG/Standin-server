@@ -95,6 +95,21 @@ def _hand_length(arm, side: str, prefix: str) -> float:
 
 def bake_hands(path, hands: Mapping[str, Optional[str]], *, library_path: Optional[str] = None) -> dict:
     """산출 FBX(``path``)를 제자리에서 손 프리셋이 적용된 FBX로 바꾼다."""
+    from converter import retarget as rt
+    rt.reset_scene()
+    arm, meshes = rt.import_character(str(path))
+    report = solve_hands(arm, meshes, hands, library_path=library_path)
+    rt.export_fbx(str(path), embed_textures=False)
+    return report
+
+
+def solve_hands(arm, meshes, hands: Mapping[str, Optional[str]], *, library_path: Optional[str] = None) -> dict:
+    """Apply the existing hand rules to a private scene, without file I/O.
+
+    This boundary includes rig repair, skin changes, baking and smoothing. A
+    caller must snapshot it before any exporter mutates/resets the scene.
+    It does not remove the frozen body's intermediate FBX dependency.
+    """
     import bpy
     from mathutils import Quaternion
 
@@ -106,8 +121,6 @@ def bake_hands(path, hands: Mapping[str, Optional[str]], *, library_path: Option
         raise HandLibraryError("bake_hands called without any preset")
     presets = {side: library.preset(preset_id) for side, preset_id in wanted.items()}
 
-    rt.reset_scene()
-    arm, meshes = rt.import_character(str(path))
     prefix = _prefix(arm)
     finger_names = {bone_name(side, finger, joint, prefix)
                     for side in SIDES for finger in FINGERS for joint in range(JOINTS_PER_FINGER)}
@@ -139,13 +152,8 @@ def bake_hands(path, hands: Mapping[str, Optional[str]], *, library_path: Option
             applied += 1
         bpy.context.view_layer.update()
         after = _tip_metrics(arm, side, prefix, frame.palm_normal)
-        # 표준 두께를 이 리그의 손 길이에 맞춰 관통을 잰다. 메시 자체의 교차는 Blender 검증이 본다.
-        found = contacts(_posed_chains(arm, side, prefix), palm_normal=frame.palm_normal,
-                         pinky_side=frame.pinky_side, length_axis=frame.length_axis, wrist=wrist,
-                         hand_length=_hand_length(arm, side, prefix))
         report_sides[side] = {"preset": preset.preset_id, "before": before, "after": after,
-                              "self_collisions": [
-                                  {"a": c.a, "b": c.b, "depth_m": round(c.depth, 6)} for c in found]}
+                              "self_collisions": None}
 
     for name, before in body_before.items():
         after = arm.pose.bones[name].matrix
@@ -165,7 +173,6 @@ def bake_hands(path, hands: Mapping[str, Optional[str]], *, library_path: Option
             sides = [side for side in closed_sides
                      if presets[side].articulation.smoothing_iterations == iterations]
             smooth_baked_fingers(meshes, sides, prefix, iterations)
-    rt.export_fbx(str(path), embed_textures=False)
 
     return {
         "version": HAND_BAKE_VERSION,
@@ -177,5 +184,6 @@ def bake_hands(path, hands: Mapping[str, Optional[str]], *, library_path: Option
         "body_bones_preserved": True,
         "rig_repairs": rig_repairs,
         "sides": report_sides,
-        "self_collision_free": all(not s["self_collisions"] for s in report_sides.values()),
+        "self_collision_free": None,
+        "quality_checks_performed": False,
     }

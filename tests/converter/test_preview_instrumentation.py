@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from importlib import import_module
 import socket
 import sys
 import tempfile
@@ -39,7 +40,7 @@ class LabTests(unittest.TestCase):
             pass
         self.assertEqual(disabled.records, {})
 
-    def execute_mock_worker(self, enabled):
+    def execute_mock_worker(self, enabled, scene=False):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as tmp:
             folder = Path(tmp)
             bvh = folder/'source.bvh'; bvh.write_bytes(b'fake BVH')
@@ -62,6 +63,7 @@ class LabTests(unittest.TestCase):
             rt = SimpleNamespace(reset_scene=lambda:None,import_character=import_character,export_fbx=export)
             camera = SimpleNamespace(validate_rotation=lambda _:None,rotate_scene=lambda *_:None)
             modules = {'converter.convert':SimpleNamespace(convert=convert),'converter.hands':SimpleNamespace(bake_hands=hands),
+                       'converter.body_material':SimpleNamespace(restore_anatomical_clay=lambda path:{'changed_materials':[]}),
                        'converter.retarget':rt,'converter.camera':camera,
                        'converter.scene_hand_stage':SimpleNamespace(apply_hand_stage=lambda path,bvh,source,**kw:
                            dict(source_fingers={'status':'mock'},hands=hands(path,kw['selected']),
@@ -74,7 +76,8 @@ class LabTests(unittest.TestCase):
                        output_path=str(output),temp_dir=str(folder),mirror=False,force_exact_v324=False,
                        shape_recipe=None,hands={'left':'fist','right':'fist'},output_scope='half',preview_view='front',
                        camera_rotation=None,conversion_id='mock-conversion',character_id='mock-character',thumbnail=None)
-            with patch.dict(sys.modules, modules),\
+            with patch.object(import_module('converter.scene_catalog'), 'lookup', return_value=scene),\
+                 patch.dict(sys.modules, modules),\
                  patch.object(framing,'crop_meshes',return_value={'scope':'half'}),patch.object(framing,'render_preview',side_effect=render),\
                  patch.dict(os.environ,{'STANDIN_LAB_PREVIEW_TRACE':'1' if enabled else '0'}):
                 report = worker.run_job(job)
@@ -87,12 +90,21 @@ class LabTests(unittest.TestCase):
             self.assertEqual(calls[-1], ('render', final_bytes))
             return report, final_bytes, preview
 
+    def test_scene_hands_and_props_precede_material_and_framing(self):
+        enabled, _, _ = self.execute_mock_worker(True, scene=True)
+        self.assertEqual(list(enabled['lab_stage_timings']), [
+            'worker_init', 'retarget_initial_export', 'source_and_scene_hands',
+            'scene_props', 'body_material', 'framing_import', 'crop', 'framing_export',
+            'final_fbx_reimport', 'png_render_write',
+        ])
+
     def test_worker_enabled_disabled_produce_identical_final_pair(self):
         enabled, fbx, png = self.execute_mock_worker(True)
         disabled, off_fbx, off_png = self.execute_mock_worker(False)
         self.assertEqual((fbx,png),(off_fbx,off_png))
         self.assertNotIn('lab_stage_timings', disabled)
-        expected = ['worker_init','retarget_initial_export','source_and_scene_hands','scene_props','framing_import','crop',
+        expected = ['worker_init','retarget_initial_export','source_finger_bake',
+                    'hand_import_apply_export','body_material','framing_import','crop',
                     'framing_export','final_fbx_reimport','png_render_write']
         self.assertEqual(list(enabled['lab_stage_timings']), expected)
         for metric in enabled['lab_stage_timings'].values():
