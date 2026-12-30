@@ -1,4 +1,4 @@
-"""Offline search -> /analyze -> retrievable viewer bytes; no Gemini/AWS calls."""
+"""Offline search -> /analyze -> retrievable viewer bytes; no external API calls."""
 from copy import deepcopy
 import hashlib
 import io

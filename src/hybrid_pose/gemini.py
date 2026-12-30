@@ -143,8 +143,8 @@ class GeminiReviewer:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw = json.load(response)
+            from ..ai_meter import provider_json
+            raw = provider_json(self.model, request, self.timeout)
         except urllib.error.HTTPError as error:
             raise GeminiStageError(
                 f"Gemini HTTP {error.code}; stage not retried"

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from . import analysis_progress as progress
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -154,7 +155,7 @@ class Pipeline:
         if len(boxes) != vlm.num_people:
             return
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="person-tags")
-        vlm._person_tags_future = executor.submit(self.vlm.tag_people, image, boxes)
+        vlm._person_tags_future = executor.submit(copy_context().run, self.vlm.tag_people, image, boxes)
         executor.shutdown(wait=False)
 
     def _join_person_tags(self, vlm) -> None:
@@ -197,7 +198,7 @@ class Pipeline:
             return
         vlm._hand_shapes_person_indices = tuple(indices)
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hand-shapes")
-        vlm._hand_shapes_future = executor.submit(self.vlm.read_hands, image, [boxes[i] for i in indices])
+        vlm._hand_shapes_future = executor.submit(copy_context().run, self.vlm.read_hands, image, [boxes[i] for i in indices])
         executor.shutdown(wait=False)
 
     def _join_hand_shapes(self, vlm) -> None:

@@ -1,7 +1,13 @@
 # Standin-server
 
+## Contabo 운영 배포
+
+main에 반영되면 GitHub Actions가 CI 통과 후 해당 커밋의 소스를 전용 SSH 키로 보낸다. Contabo에서 linux/amd64 이미지를 빌드하고 변환기와 추론 서비스만 갱신한다. 다른 브랜치와 PR에서는 운영 키에 접근하지 않는다. 커밋 메시지에 [skip deploy]가 있으면 릴리스를 건너뛴다.
+
+수동 실행의 기본 동작인 build는 이미지와 Compose 설정만 검증한다. deploy는 상태 검사 실패 시 이전 구성으로 복귀한다. 운영 변수, R2 키, 데이터베이스와 데이터 볼륨은 서버가 관리한다. 자세한 절차는 [Standin-infra](https://github.com/04JUNG/Standin-infra)를 참조한다.
+
 웹툰 러프 콘티 컷 1장(.png) → 가까운 **포즈 Top-K 후보**를 반환하는 Python 추론 서버.
-전체 제품(Standin) 파이프라인 중 **VLM 분석 → 포즈 검색** 구간을 담당한다(담당: 도원).
+전체 제품(Standin) 파이프라인 중 **VLM 분석 → 포즈 검색** 구간을 담당한다(담당: 도원, 동원).
 
 > 캡처·업로드·3D 뷰어·BVH 내보내기 등 앱 쪽은 별도 저장소([Standin-client](https://github.com/04JUNG/Standin-client)).
 > 이 저장소는 **입력 = 컷 이미지, 출력 = `CutResult`(JSON)** 두 끝만 맞추면 다른 팀과 병렬 개발된다.
@@ -135,12 +141,7 @@ python scripts/eval_refine_v2_synthetic.py --bvh-dir data/bvh --out out/refine-v
 `build_*()` 팩토리는 실패 시 조용히 mock으로 폴백한다 → 키가 없어도 파이프라인은 항상 돈다.
 설정값은 `.env`(예시: `.env.example`)로 주입. **`.env`·API 키·`data/`는 커밋 금지**(`.gitignore` 등록됨).
 
-배포 workflow는 기본적으로 `cascade`와 `canary-100`을 ECS task definition에 주입한다.
-이는 모든 요청을 cascade 경로에 넣되, Human-Art는 current-X가 해결하지 못한 슬롯이 있을 때만
-실행한다는 뜻이다. 환경별 assets 버킷을 소유한 CDK/CloudFormation이 ECS task
-definition의 `POSE_MODEL_URI`에 S3의 immutable `manifest.json` 객체를 넣는다. 앱 배포
-workflow는 이 값을 덮어쓰지 않고 현재 task definition에 존재하는지만 확인한다. 따라서
-CDK 배포가 task revision을 되돌려도 모델 URI가 사라지지 않는다.
+모델과 라우팅 설정은 Contabo의 비공개 Compose 파일에서 관리한다. POSE_MODEL_URI는 Cloudflare R2에 고정된 manifest.json의 s3:// 경로다.
 서버는 manifest와 같은 prefix의 `model.onnx`, `detector.onnx`를 staging으로 내려받아
 크기·SHA-256·runtime 계약을 검증한다. 통과한 build만
 `POSE_MODELS_ROOT/humanart-m/<build_id>/`에 원자적으로 공개하고 확정된 로컬 manifest
@@ -148,8 +149,8 @@ CDK 배포가 task revision을 되돌려도 모델 URI가 사라지지 않는다
 상대 파일명이어야 한다. 수동 read-only mount 환경은 `POSE_MODEL_URI` 없이 기존
 `POSE_MODEL_MANIFEST` 절대 경로를 사용할 수 있다.
 `POSE_MODEL_DOWNLOAD_BUDGET_SECONDS`는 manifest·ONNX 2개 다운로드와 검증의 전체
-wall-clock 예산이며 기본 300초다. S3/HTTP 개별 요청은 최대 60초로 제한한다. Fargate
-health-check grace period는 이 단계 뒤의 current-X 초기화까지 포함한 staging 실측값으로
+wall-clock 예산이며 기본 300초다. S3/HTTP 개별 요청은 최대 60초로 제한한다. Compose
+healthcheck start_period는 이 단계 뒤의 current-X 초기화까지 포함한 staging 실측값으로
 정한다.
 긴급 롤백은 배포 환경 변수 `POSE_MODEL_VARIANT=current-x`, `POSE_CANARY_STAGE=off`를 설정한 뒤
 workflow를 다시 실행한다.
@@ -195,13 +196,13 @@ python scripts/deploy_pose_library.py data/
 tar -czf pose-library-v1.tar.gz -C data poses.db index.pkl bvh thumbs
 
 # 2) 비공개 버킷에 올리기
-aws s3 cp pose-library-v1.tar.gz s3://<bucket>/pose-library/v1.tar.gz
+python scripts/deploy_pose_library.py data --dry-run
 
 # 3) 컨테이너에 위치만 알려주기
 POSE_LIBRARY_URI=s3://<bucket>/pose-library/v1.tar.gz
 ```
 
-- `s3://`는 **boto3 + ECS 태스크 역할**로 인증한다(키를 환경변수에 두지 않는다). `requirements.txt`에서 `boto3` 주석을 해제해야 한다.
+- s3://는 boto3와 Cloudflare R2의 S3 호환 API를 사용한다. AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION=auto를 서버에서만 설정한다.
 - `https://`도 지원한다(표준 라이브러리로 받으므로 추가 의존성 없음).
 - 이미 `DB_PATH`에 파일이 있으면 받지 않는다 → 로컬은 `data/`에 직접 두면 그대로 쓴다.
 - 번들 압축 해제 시 경로 탈출(`../`)은 거부한다.

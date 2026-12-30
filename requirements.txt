@@ -25,11 +25,11 @@ openai>=3.41,<4             # Responses API; retries/deadlines owned by the appl
 #   기준 번들: humanart-m / 20260828.codex1-fp32-cpu-raw-simcc
 rtmlib==0.0.15                # RTMPose Body(17kp)
 onnxruntime==1.28.0
-opencv-python-headless>=4.9   # GUI 없는 ECS 컨테이너용 OpenCV
+opencv-python-headless>=4.9   # GUI 없는 컨테이너용 OpenCV
 # bvhio>=2.0                  # 실 BVH 파싱(library.load_bvh_pose)
 # --- 배포(선택) ---
 # POSE_LIBRARY_URI가 s3:// 형식일 때만 필요. https:// 는 표준 라이브러리로 받는다.
-boto3                         # ECS 태스크 역할로 인증 → 키를 환경에 두지 않음
+boto3                         # Cloudflare R2 S3 호환 API
 
 # --- 스케일업 시 DB 교체(선택) ---
 # lancedb                     # 임베디드 벡터DB(서버리스, 필터+벡터)

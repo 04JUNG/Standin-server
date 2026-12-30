@@ -40,7 +40,7 @@ makes no CSP pixel-match claim.
 ## Dedicated staging runtime (Draft)
 
 See [the staging deployment and BFF handoff](../../docs/scene-worker-staging.md)
-for the dedicated image, approved release inventory, required ECS settings,
+for the dedicated image, approved release inventory, container settings,
 private URL/auth configuration, error contract and smoke-test sequence.
 
 `python -m src.scene_refinement` now loads assets through

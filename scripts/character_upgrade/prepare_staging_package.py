@@ -4,7 +4,8 @@ Writes a reviewable local package and upload plan. Does not activate any service
 """
 import argparse,copy,hashlib,json,shutil,struct,re
 from pathlib import Path
-BUCKET='standinstagingapp-assetsbucket5cb76180-fiwlikrhl1sk'
+import os
+BUCKET = os.environ['R2_STAGING_BUCKET']
 OLD={'converter':'body-models/releases/csp-shape-20261030-170c4df72c41-converter',
      'bff':'body-models/releases/csp-shape-20261030-45ee1c64fa31-bff'}
 def read(p):return json.loads(Path(p).read_text(encoding='utf-8-sig'))

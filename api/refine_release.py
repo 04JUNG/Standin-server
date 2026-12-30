@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import hashlib
 import httpx
+from src.ai_meter import worker_headers
 
 def worker_url():
     return os.getenv("REFINE_RELEASE_WORKER_URL", "").rstrip("/")
@@ -13,7 +14,7 @@ def remote(method, path, **kwargs):
     if os.getenv("REFINE_RELEASE_ENABLED") != "1":
         raise HTTPException(503, "release refine is disabled")
     try:
-        response = httpx.request(method, worker_url()+path, timeout=310, **kwargs)
+        response = httpx.request(method, worker_url()+path, headers=worker_headers(), timeout=310, **kwargs)
         response.raise_for_status()
         return response
     except httpx.HTTPStatusError as exc:

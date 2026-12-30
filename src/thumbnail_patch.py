@@ -12,7 +12,7 @@ from PIL import Image
 
 HASH = re.compile(r'[a-f0-9]{64}')
 NAMES = re.compile(r'full__yaw_(000|045|090|135|180|225|270|315)\.jpg')
-STAGING_BUCKET = 'standinstagingapp-assetsbucket5cb76180-fiwlikrhl1sk'
+STAGING_BUCKET = os.getenv('R2_STAGING_BUCKET', 'standin-staging')
 STAGING_LIBRARY_URI = f's3://{STAGING_BUCKET}/pose-library/releases/lib-20261105-c7817702-32e4eb027242.tar.gz'
 
 

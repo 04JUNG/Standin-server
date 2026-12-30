@@ -1,4 +1,4 @@
-"""QA gates on synthetic fixtures; no Blender, AWS, or dataset download."""
+"""QA gates on synthetic fixtures; no Blender, remote API, or dataset download."""
 
 from pathlib import Path
 import sqlite3

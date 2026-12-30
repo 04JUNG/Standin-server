@@ -1,0 +1,68 @@
+name: Contabo production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: Build only or activate after checks
+        required: true
+        default: build
+        options: [build, deploy]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contabo-production
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+  converter:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/converter-ci.yml
+
+  release:
+    if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip deploy]')
+    needs: [checks, converter]
+    environment: contabo-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Archive the tested commit without checkout credentials
+        run: git archive --format=tar.gz --output="$RUNNER_TEMP/context.tar.gz" "$GITHUB_SHA"
+
+      - name: Check main still points to this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+
+      - name: Build on Contabo and wait for healthy services
+        env:
+          HOST: ${{ secrets.CONTABO_HOST }}
+          PIN: ${{ secrets.CONTABO_KNOWN_HOSTS }}
+          KEY: ${{ secrets.CONTABO_DEPLOY_KEY }}
+          OPERATION: ${{ inputs.operation || 'deploy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -f "$work/key" "$work/hosts" && rmdir "$work"' EXIT
+          printf '%s\n' "$KEY" | tr -d '\r' > "$work/key"
+          printf '%s\n' "$PIN" | tr -d '\r' > "$work/hosts"
+          unset KEY PIN
+          file="$RUNNER_TEMP/context.tar.gz"
+          checksum=$(sha256sum "$file" | cut -d' ' -f1)
+          ssh -T -i "$work/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$work/hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 \
+            "root@$HOST" "$OPERATION $GITHUB_SHA $checksum" < "$file"

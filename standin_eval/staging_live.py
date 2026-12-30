@@ -1,4 +1,4 @@
-"""Run the deployed staging image in an isolated ECS task; never route to production."""
+"""Run the deployed staging image in an isolated container; never route to production."""
 import base64
 import copy
 import json

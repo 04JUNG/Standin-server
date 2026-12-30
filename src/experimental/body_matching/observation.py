@@ -1,5 +1,6 @@
 """One bounded VLM batch per cut; numeric geometry never comes from the VLM."""
 from __future__ import annotations
+from src.ai_meter import generate as generate_metered
 import io
 import json
 import os
@@ -86,7 +87,7 @@ class GeminiBodyAttributeClient:
             crop.save(buf, format="PNG")
             contents.extend(["person_id=" + person_id,
                              types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png")])
-        response = self.client.models.generate_content(
+        response = generate_metered(self.client,
             model=self.model, contents=contents,
             config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json",
                                                response_json_schema=response_schema()))

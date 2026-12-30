@@ -37,7 +37,8 @@ if __name__=='__main__':
  mime='image/png' if a.image.suffix.lower()=='.png' else 'image/jpeg'
  payload=dict(model='gpt-6-luna',reasoning=dict(effort='low'),store=False,input=[dict(role='user',content=[dict(type='input_text',text=PROMPT),dict(type='input_image',image_url='data:'+mime+';base64,'+base64.b64encode(a.image.read_bytes()).decode(),detail='high')])],text=dict(format=dict(type='json_object')),max_output_tokens=3000)
  req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
- with urllib.request.urlopen(req,timeout=180) as response:r=json.load(response)
+ from src.ai_meter import provider_json
+ r=provider_json(payload["model"],req,180)
  if r.get('status')=='incomplete':raise ValueError('Incomplete response')
  raw=json.loads(''.join(c['text'] for o in r.get('output',[]) for c in o.get('content',[]) if c.get('type')=='output_text'));doc=dict(raw=raw,image_sha256=sha(a.image),prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),model=r['model'],reasoning_effort='low',manual_conditions_used=False,usage=r.get('usage'))
  validate(doc,sha(a.image));a.out.parent.mkdir(parents=True,exist_ok=True);a.out.write_text(json.dumps(doc,indent=2))

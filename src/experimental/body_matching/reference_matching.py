@@ -4,6 +4,7 @@ The API/BFF selector does not call this module. References are opaque per reques
 source identity and crop ownership are caller-supplied, not inferred from filenames.
 """
 from __future__ import annotations
+from src.ai_meter import generate as generate_metered
 import io
 import json
 import os
@@ -139,7 +140,7 @@ class GeminiReferenceClient:
         contents=[PROMPT,"REFERENCE mesh ratios (dimensionless): "+json.dumps(public)]
         for im in atlas_images: contents.extend(["REFERENCE ATLAS",part(im)])
         contents.extend(["QUERY: analyze this one character",part(query)])
-        response=self.client.models.generate_content(model=self.model,contents=contents,
+        response=generate_metered(self.client, model=self.model,contents=contents,
             config=types.GenerateContentConfig(temperature=0,response_mime_type="application/json",
                 response_json_schema=response_schema(reference_info)))
         self.record_response(response)
