@@ -56,7 +56,6 @@
 | `src/description_prefetch.py` | 동일 요청 검증에 크롭 옵션 포함, 원래 기한 내 join |
 | `api/hand_skin_middleware.py`, `api/app.py` | 모든 `/analyze`에 전체 기한/cancel 적용 |
 | `src/config.py`, `.env.example` | 예산·크롭 옵션 |
-| `.github/workflows/deploy.yml`, `scripts/prepare_description_deployment.py` | 환경별 명시적 rollout 값 연결, 미지정 값/기존 task 보존 |
 | `tests/test_person_crops.py`, `tests/test_description_recovery.py`, `tests/test_analysis_budget.py` 등 | 실제 SDK를 로컬 장애 서버에 연결하는 테스트와 좌표/부분 오류/기한 회귀 |
 | `CLAUDE.md`, `docs/API_CONTRACT.md` | 동작·설정·한계 문서 |
 
@@ -77,7 +76,6 @@ PARALLEL_POSE_DESCRIPTION=1
 
 `PARALLEL_POSE_DESCRIPTION=1`은 실험과 같이 포즈 추출과 설명을 겹치는 opt-in이다. 인물 크롭 분리 자체는 이 값이 0이어도 Gemini 설명 대상이 2명 이상이면 실행된다. develop 코드의 기본값은 0을 유지했다. `VLM_PROVIDER=gemini` 및 기존 전신 동적 검색 설정이 필요하며, mock/다른 provider에는 이 Gemini 크롭 구현을 적용했다고 주장하지 않는다.
 
-**배포 환경변수 연결:** 이 PR은 `.github/workflows/deploy.yml`에 `Prepare optional description rollout overrides` 단계를 추가한다. GitHub staging 환경의 위 6개 Variables를 `scripts/prepare_description_deployment.py`로 전달해 다운로드한 task definition의 inference 환경변수에 적용한 뒤 새 이미지를 render한다. 비어 있는 변수는 기존 task 설정을 유지하고, 명시적 `0`은 롤백 값으로 적용한다. production 플래그를 workflow 기본값으로 켜지 않는다. 이미지·role·health check·다른 컨테이너·model/library URI·secret은 보존한다. 키 이름 충돌·중복 환경변수·잘못된 숫자/플래그는 AWS task 등록 전에 실패한다. 실제 GitHub Variables나 ECS 설정은 이번 작업에서 변경하지 않았다.
 
 workflow는 main/develop push 외에 수동 실행도 지원하고 환경별 `AUTO_DEPLOY_ENABLED` 조건을 사용한다. develop merge가 조건에 따라 스테이징 배포를 유발할 수 있으므로 reviewer가 실제 환경/이미지 SHA를 확인한다. BFF/ALB/클라이언트가 더 먼저 끊으면 추론 서버의 120초 응답 전에 실패할 수 있다. 전체 120초는 inference `/analyze` 수신 시점 기준이므로 BFF 큐·통신 시간은 별도로 관측한다.
 

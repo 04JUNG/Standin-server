@@ -11,7 +11,8 @@ def main():
  key=os.getenv('OPENAI_API_KEY');assert key;mime='image/png' if a.rough.suffix.lower()=='.png' else 'image/jpeg'
  payload=dict(model=a.model,store=False,reasoning=dict(effort=a.reasoning_effort),input=[dict(role='user',content=[dict(type='input_text',text=PROMPT),dict(type='input_image',image_url=f'data:{mime};base64,'+base64.b64encode(data).decode(),detail='high')])],text=dict(format=dict(type='json_object')),max_output_tokens=6000)
  req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'});t=time.perf_counter()
- with urllib.request.urlopen(req,timeout=180) as res:r=json.load(res)
+ from src.ai_meter import provider_json
+ r=provider_json(payload["model"],req,180)
  raw=json.loads(''.join(c['text'] for o in r.get('output',[]) for c in o.get('content',[]) if c.get('type')=='output_text'));doc=dict(raw=raw,image_sha256=digest,model=r['model'],reasoning_effort=a.reasoning_effort,usage=r.get('usage'),elapsed_seconds=time.perf_counter()-t,manual_conditions_used=False,reference_used=False);(a.out/'response.json').write_text(json.dumps(doc,indent=2))
  cond=map_conditions(raw,obs,digest,hashlib.sha256(a.observations.read_bytes()).hexdigest())
  (a.out/'conditions.json').write_text(json.dumps(cond,indent=2));(a.out/'status.json').write_text(json.dumps(dict(status='ready' if cond['relative_order_enabled'] else 'partial',reason=None if cond['relative_order_enabled'] else 'no_clear_overlap')))

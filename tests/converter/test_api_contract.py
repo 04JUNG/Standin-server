@@ -443,7 +443,7 @@ def test_convert_fails_closed_when_runner_lineage_is_inconsistent(tmp_path):
     assert response.json()["error"]["code"] == "WORKER_INTEGRITY_ERROR"
 
 
-def test_complete_log_has_cloudwatch_dimensions_and_latency(tmp_path, caplog):
+def test_complete_log_has_container_log_dimensions_and_latency(tmp_path, caplog):
     with caplog.at_level(logging.INFO, logger="standin.converter"):
         response = _post(_client(tmp_path))
     conversion_id = response.headers["x-standin-conversion-id"]
@@ -461,7 +461,7 @@ def test_complete_log_has_cloudwatch_dimensions_and_latency(tmp_path, caplog):
     assert payload["request_total_ms"] >= 0.0
 
 
-def test_structured_logger_writes_one_json_line_for_cloudwatch():
+def test_structured_logger_writes_one_json_line_for_container_log():
     stream = io.StringIO()
     logger = logging.getLogger("standin.converter.test-json")
     logger.handlers.clear()

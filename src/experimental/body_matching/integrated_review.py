@@ -5,7 +5,9 @@ Resolved binary families (including tentative) never enter this path. Review
 failure preserves the first analysis; the original provider payload is immutable.
 """
 
+from src.ai_meter import generate as generate_metered
 from copy import deepcopy
+from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from time import perf_counter
@@ -79,7 +81,7 @@ def _read_pending(vlm, image, analysis, cfg, deadline, pending):
             options["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
         # Reuse the explicitly configured primary reasoning level. Compact
         # evidence avoids default-thinking expansion consuming the body budget.
-        response = vlm._client.models.generate_content(
+        response = generate_metered(vlm._client,
             model=vlm._model,
             contents=GeminiCoarseClient._contents(batch, PROMPT),
             config=types.GenerateContentConfig(
@@ -138,7 +140,7 @@ def start_pipeline_review(vlm, image, analysis, cfg, deadline):
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="body-review")
     try:
-        future = pool.submit(run)
+        future = pool.submit(copy_context().run, run)
     finally:
         # No context-manager shutdown: it would wait and serialize pose work.
         pool.shutdown(wait=False)

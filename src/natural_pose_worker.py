@@ -1,6 +1,7 @@
 """Private, killable natural-language authoring worker. stdin/stdout JSON only."""
 from __future__ import annotations
 
+from src.ai_meter import generate as generate_metered
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -227,7 +228,7 @@ class GeminiSpecPlanner:
                        previous_proposal=previous, validator_feedback=feedback)
         # No SDK automatic retries: outer loop owns retry/deadline policy.
         with content_client(provider, timeout_ms=max(1, int(remaining*1000))) as client:
-            response = client.models.generate_content(model=self.model,
+            response = generate_metered(client, model=self.model,
                 contents=json.dumps(request, ensure_ascii=False),
                 config=types.GenerateContentConfig(system_instruction=system,
                     response_mime_type='application/json', temperature=0,

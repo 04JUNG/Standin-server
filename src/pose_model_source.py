@@ -133,7 +133,7 @@ def _download_s3(
     if remaining is not None:
         request_timeout = max(0.001, min(request_timeout, remaining))
     # Disable SDK retries here so one request cannot silently multiply the
-    # startup budget. ECS will replace a task after a fail-closed startup.
+    # startup budget. Compose restarts the service after a fail-closed startup.
     client = boto3.client(
         "s3",
         config=Config(

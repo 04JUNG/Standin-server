@@ -1,4 +1,4 @@
-"""Assemble complete offline checkpoints inside AWS, never copy source assets."""
+"""Assemble complete offline checkpoints from R2, never copy source assets."""
 from collections import Counter
 import datetime as dt
 import hashlib

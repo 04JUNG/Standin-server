@@ -5,6 +5,7 @@ Only paired image boundaries are returned. Hidden regions are never completed.
 """
 
 from __future__ import annotations
+from src.ai_meter import generate as generate_metered
 import io, json, os
 import numpy as np
 
@@ -214,7 +215,7 @@ class GeminiPartVisibilityClient:
                         ),
                     ]
                 )
-        r = self.client.models.generate_content(
+        r = generate_metered(self.client,
             model=self.model,
             contents=contents,
             config=types.GenerateContentConfig(

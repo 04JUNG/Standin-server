@@ -40,7 +40,8 @@ def extract_once(image,obsfile,out,cache=None):
   from urllib.error import URLError
   for transport_attempt in range(1,4):
    try:
-    with urllib.request.urlopen(req,timeout=180) as res:response=json.load(res)
+    from src.ai_meter import provider_json
+    response=provider_json(payload["model"],req,180)
     break
    except URLError as exc:
     if not isinstance(exc.reason,socket.gaierror) or transport_attempt==3:raise

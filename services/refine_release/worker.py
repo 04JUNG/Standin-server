@@ -4,7 +4,9 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from . import service
+from src.ai_meter import metering_context
 app = FastAPI()
+app.middleware('http')(metering_context)
 
 @app.get("/healthz")
 def health(): return {"alive": True}

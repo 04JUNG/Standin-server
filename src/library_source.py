@@ -20,7 +20,7 @@
 
 직접 만들 때(thumbs를 빠뜨리지 않는다):
     tar -czf pose-library-v1.tar.gz -C data poses.db index.pkl bvh thumbs
-    aws s3 cp pose-library-v1.tar.gz s3://<bucket>/pose-library/v1.tar.gz
+    python scripts/deploy_pose_library.py data --dry-run
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _download_s3(uri: str, dest: Path) -> None:
         raise LibraryFetchError(f"S3 URI 형식이 잘못됐습니다: {uri}")
     bucket, key = without_scheme.split("/", 1)
 
-    # 자격증명은 ECS 태스크 역할에서 자동으로 온다(키를 코드/환경에 두지 않는다).
+    # R2 전용 endpoint와 자격증명은 비공개 런타임 환경에서 주입한다.
     boto3.client("s3").download_file(bucket, key, str(dest))
 
 

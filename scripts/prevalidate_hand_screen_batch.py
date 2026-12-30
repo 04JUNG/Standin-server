@@ -1,6 +1,6 @@
-"""Offline AWS preparation against an isolated, pinned Converter distribution.
+"""Offline R2 preparation against an isolated, pinned Converter distribution.
 
-Private source assets stay in AWS. A plan names immutable inputs and narrow,
+Private source assets stay in R2. A plan names immutable inputs and narrow,
 temporary PUT URLs for checkpoint objects; URLs are never logged. This module
 does not update a service, grant export permissions, or enable runtime lookup.
 """
@@ -106,7 +106,7 @@ def put_checkpoint(s3, bucket, output, value):
     """The delegated URL can write only its named immutable staging object."""
     url = output['url']
     parsed = urlparse(url)
-    if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.amazonaws.com'):
+    if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.r2.cloudflarestorage.com'):
         raise ValueError('invalid output destination')
     raw = encoded(value)
     request = Request(url, data=raw, method='PUT', headers={
