@@ -5,6 +5,8 @@ import math
 import os
 from dataclasses import dataclass
 
+GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+
 # .env 자동 로드. 아래 dataclass 필드 기본값이 클래스 정의 시점에 os.getenv로
 # 평가되므로, 반드시 그 '전에' 환경변수를 채워야 한다.
 # python-dotenv가 없으면 조용히 건너뛴다(코어는 env 없이도 mock으로 돈다).
@@ -60,7 +62,7 @@ class Config:
     # 실패하면 손은 라이브러리 기본값(relaxed)과 기본 후보 목록으로 나간다.
     vlm_hand_shapes: bool = os.getenv("VLM_HAND_SHAPES", "0") == "1"
     vlm_hand_shapes_timeout_ms: int = int(os.getenv("VLM_HAND_SHAPES_TIMEOUT_MS", "15000"))
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model: str = os.getenv("GEMINI_MODEL", GEMINI_FLASH_LITE)
     # Gemini HTTP 호출 1회의 상한. google-genai HttpOptions.timeout 단위는 밀리초다.
     #
     # ⚠ 20초는 짧았다. 2026-08-19 프로덕션에서 관측된 Gemini 호출 3건이 전부 실패했고
@@ -111,7 +113,7 @@ class Config:
     body_coarse_catalog_path: str = os.getenv("BODY_COARSE_CATALOG_PATH", "config/body_morphology.v1.json")
     body_catalog_path: str = os.getenv("BODY_CATALOG_PATH", "config/body_catalog.v1.json")
     body_vlm_provider: str = os.getenv("BODY_VLM_PROVIDER", "mock")
-    body_vlm_model: str = os.getenv("BODY_VLM_MODEL", "gemini-2.5-flash")
+    body_vlm_model: str = os.getenv("BODY_VLM_MODEL", GEMINI_FLASH_LITE)
     body_timeout_seconds: float = float(os.getenv("BODY_TIMEOUT_SECONDS", "12"))
     body_max_people: int = int(os.getenv("BODY_MAX_PEOPLE", "8"))
 

@@ -3,7 +3,7 @@ VLM 클라이언트 추상화.
 
 한 provider에 묶이지 않도록 인터페이스로 감싼다(설계 원칙: 기성 모델, 교체 가능).
 - MockVLMClient  : 오프라인 기본. 규칙 기반으로 그럴듯한 결과 반환 → API 키 없이 파이프라인 전체 실행.
-- GeminiVLMClient : gemini-2.5-flash. 저비용·그라운딩·구조화 출력에 강함(2주 스프린트 권장 기본값).
+- GeminiVLMClient : Gemini Flash-Lite 기반 이미지 분석 및 구조화 출력.
 - OpenAIVLMClient : gpt-5-mini. 구조화 출력이 매우 안정적인 대안.
 
 실제 어댑터는 import를 지연시켜 의존성 없이도 mock이 돌아가게 한다.
@@ -370,7 +370,7 @@ def describe_failure_reason(error: Exception) -> tuple[str, bool, Optional[float
 
 class GeminiVLMClient(BaseVLMClient):
     """Gemini Flash 어댑터 (현행 google-genai SDK). `pip install google-genai pillow`, env GEMINI_API_KEY.
-    모델은 GEMINI_MODEL env로 지정(기본 gemini-2.5-flash). 최신 Flash로 올리려면 그 값을 바꾼다."""
+    모델은 GEMINI_MODEL 환경 변수로 지정한다."""
     provider = "gemini"
 
     def __init__(self, model: Optional[str] = None, *, client=None, sleep=time.sleep,

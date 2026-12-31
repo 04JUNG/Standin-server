@@ -1,0 +1,13 @@
+{
+  "VLM_PROVIDER": "gemini",
+  "GEMINI_MODEL": "gemini-3.5-flash-lite",
+  "BODY_VLM_PROVIDER": "gemini",
+  "BODY_VLM_MODEL": "gemini-3.5-flash-lite",
+  "BODY_COARSE_FAMILY_REVIEW_MODEL": "gemini-3.5-flash-lite",
+  "VLM_BODY_THINKING_LEVEL": "minimal",
+  "POSE_GENERATION_PROVIDER": "gemini",
+  "POSE_GENERATION_MODEL": "gemini-3.5-flash-lite",
+  "SKELETON_REPAIR_MODEL": "gemini-3.5-flash-lite",
+  "SKELETON_REPAIR_THINKING": "default",
+  "ROUTING_LUNA_SIX_FIELD_ENABLED": "0"
+}
