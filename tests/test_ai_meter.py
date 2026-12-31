@@ -115,7 +115,7 @@ def test_flash_lite_profile_replaces_all_serving_models():
                 "BODY_COARSE_FAMILY_REVIEW_MODEL", "SKELETON_REPAIR_MODEL"):
         assert profile[key] == GEMINI_FLASH_LITE
     assert profile["VLM_BODY_THINKING_LEVEL"] == "minimal"
-    assert profile["ROUTING_LUNA_SIX_FIELD_ENABLED"] == "0"
+    assert profile["ROUTING_LUNA_SIX_FIELD_ENABLED"] == "1"
     assert not any("KEY" in k or "SECRET" in k for k in profile)
 
 

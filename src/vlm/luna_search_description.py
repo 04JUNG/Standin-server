@@ -1,4 +1,4 @@
-"""One Luna low request for the evaluated six-field search description."""
+"""A single structured request for the six-field search description."""
 from src.ai_meter import generate as generate_metered
 from functools import lru_cache
 import json
@@ -88,11 +88,19 @@ def describe(client, image, boxes):
         contract = {'type': 'object', 'properties': {'people': {'type': 'array', 'items': schema}},
                     'required': ['people'], 'additionalProperties': False}
     try:
-        response = generate_metered(client._client,
-            model=client._model, contents=[prompt, client._to_part(image)],
-            config=SimpleNamespace(system_instruction=settings['system'], response_json_schema=contract,
-                                   reasoning_effort='low',
-                                   http_options=SimpleNamespace(timeout=CFG.routing_describe_timeout_ms)))
+        if client.provider == "gemini":
+            from google.genai import types
+            from .client import _gemini_attempt_options
+            config = types.GenerateContentConfig(
+                system_instruction=settings['system'], response_mime_type="application/json",
+                response_json_schema=contract, thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+                http_options=_gemini_attempt_options(types, CFG.routing_describe_timeout_ms))
+        else:
+            config = SimpleNamespace(system_instruction=settings['system'], response_json_schema=contract,
+                                     reasoning_effort='low',
+                                     http_options=SimpleNamespace(timeout=CFG.routing_describe_timeout_ms))
+        response = generate_metered(client._client, model=client._model,
+                                    contents=[prompt, client._to_part(image)], config=config)
         payload = json.loads(response.text)
         validate(payload, contract)
         people = [payload] if single else payload['people']
@@ -101,11 +109,11 @@ def describe(client, image, boxes):
     except Exception as error:
         reason, retryable, delay = describe_failure_reason(error)
         elapsed = (client._clock() - started) * 1000
-        log_warn('openai_pose_describe', model=client._model, promptVersion=VERSION, status='failed',
+        log_warn(f'{client.provider}_pose_describe', model=client._model, promptVersion=VERSION, status='failed',
                  failureReason=reason, errorType=type(error).__name__, elapsedMs=round(elapsed))
         return DescribeOutcome('error', error_reason=reason, retryable=retryable,
                                retry_after_seconds=delay, elapsed_ms=elapsed, provider=client.provider)
     elapsed = (client._clock() - started) * 1000
-    log_info('openai_pose_describe', model=client._model, promptVersion=VERSION, status='ok',
+    log_info(f'{client.provider}_pose_describe', model=client._model, promptVersion=VERSION, status='ok',
              people=len(boxes), elapsedMs=round(elapsed))
     return DescribeOutcome('ok', descriptions=descriptions, elapsed_ms=elapsed, provider=client.provider)

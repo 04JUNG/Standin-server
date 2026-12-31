@@ -20,7 +20,7 @@ import time
 from typing import Optional
 
 from ..schema import VLMAnalysis, BBox, Shot, Action, View, Relationship
-from ..config import CFG
+from ..config import CFG, GEMINI_FLASH_LITE
 from ..body_scope import BodyScope, parse_person_scopes
 from ..person_tags import parse_person_values, stated_value
 from ..logging_setup import log_info, log_warn
@@ -378,13 +378,22 @@ class GeminiVLMClient(BaseVLMClient):
         if client is None:
             from google import genai            # 신 SDK: from google import genai
             from google.genai import types
-            import os
             client = genai.Client(
                 api_key=os.environ["GEMINI_API_KEY"],
                 http_options=types.HttpOptions(timeout=getattr(CFG, self.provider + "_request_timeout_ms")),
             )
         self._client = client
         self._model = model or CFG.gemini_model
+        # Both providers must produce the same six-field description for recall-90.
+        recall_default = '1' if os.getenv('ROUTING_RECALL_ASSETS_DIR') else '0'
+        self.single_description_call = (
+            (self.provider, self._model) in {("gemini", GEMINI_FLASH_LITE), ("openai", "gpt-6-luna")}
+            and os.getenv("ROUTING_LUNA_SIX_FIELD_ENABLED", recall_default) == "1"
+        )
+        if self.single_description_call:
+            from .luna_search_description import VERSION, profile
+            profile()
+            self.description_prompt_version = VERSION
         self._sleep = sleep
         self._jitter = jitter
         # 예산 계산의 시계. 테스트가 느린 503을 시뮬레이션하려면 주입할 수 있어야 한다.
@@ -474,6 +483,9 @@ class GeminiVLMClient(BaseVLMClient):
             return None
 
     def describe_people(self, image, boxes: list):
+        if self.single_description_call:
+            from .luna_search_description import describe
+            return describe(self, image, boxes)
         from ..analysis_budget import bounded_deadline
         deadline = bounded_deadline(self._clock() + max(1, CFG.routing_describe_budget_ms) / 1000,
             reserve=max(0, CFG.routing_describe_reserve_ms) / 1000)
@@ -830,19 +842,6 @@ class OpenAIVLMClient(GeminiVLMClient):
         transport = client if client is not None else OpenAIContentClient(
             timeout_ms=CFG.openai_request_timeout_ms)
         super().__init__(selected, client=transport, **kwargs)
-        recall_default = '1' if os.getenv('ROUTING_RECALL_ASSETS_DIR') else '0'
-        self.single_description_call = (selected == 'gpt-6-luna'
-                                        and os.getenv('ROUTING_LUNA_SIX_FIELD_ENABLED', recall_default) == '1')
-        if self.single_description_call:
-            from .luna_search_description import VERSION, profile
-            profile()
-            self.description_prompt_version = VERSION
-
-    def describe_people(self, image, boxes: list):
-        if self.single_description_call:
-            from .luna_search_description import describe
-            return describe(self, image, boxes)
-        return super().describe_people(image, boxes)
 
 
 def build_vlm_client() -> BaseVLMClient:

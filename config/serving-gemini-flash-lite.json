@@ -9,5 +9,5 @@
   "POSE_GENERATION_MODEL": "gemini-3.5-flash-lite",
   "SKELETON_REPAIR_MODEL": "gemini-3.5-flash-lite",
   "SKELETON_REPAIR_THINKING": "default",
-  "ROUTING_LUNA_SIX_FIELD_ENABLED": "0"
+  "ROUTING_LUNA_SIX_FIELD_ENABLED": "1"
 }
