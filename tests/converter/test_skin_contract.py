@@ -53,7 +53,7 @@ def test_default_off_and_default_skin_use_legacy_without_blender(http):
     assert post(http,skin=json.dumps(dict(version=VERSION,id='default'))).json()['error']['code']=='SKIN_DEFAULT_USE_LEGACY'
 
 
-@pytest.mark.parametrize('scope',['half','bust','shoulder_head','head'])
+@pytest.mark.parametrize('scope',['shoulder_head','head'])
 def test_unproved_crop_never_accepts_a_uv_guess(http,monkeypatch,scope):
     monkeypatch.setenv('CONVERTER_SKIN_ENABLED','true')
     response=post(http,output_scope=scope)
@@ -94,3 +94,19 @@ def test_changed_material_writer_cannot_inherit_csp_acceptance(monkeypatch):
     assert spec.certified(sha,'full',skin)
     monkeypatch.setattr(spec,'material_revision',lambda:'f'*64)
     assert not spec.certified(sha,'full',skin)
+
+
+def test_half_and_bust_negotiate_texture_support_without_claiming_csp(http, monkeypatch):
+    from converter import skin_spec
+    old = http.get('/skin-contract').json()
+    new = http.get('/skin-contract?include_cropped=true').json()
+    assert {row['output_scope'] for row in old['supported_targets']} == {'full'}
+    assert {row['output_scope'] for row in new['supported_targets']} == {'full', 'half', 'bust'}
+    assert [row for row in new['supported_targets'] if row['output_scope'] == 'full'] == old['supported_targets']
+    cid = next(iter(manifest()['models']))
+    monkeypatch.setenv('CONVERTER_SKIN_ENABLED', 'true')
+    for scope in ('half', 'bust'):
+        assert not skin_spec.certified(manifest()['models'][cid]['character_sha256'], scope,
+                                       {'version': VERSION, 'id': 'flesh'})
+        response = post(http, output_scope=scope)
+        assert response.status_code == 503 and response.json()['error']['code'] == 'SKIN_ASSETS_UNAVAILABLE'

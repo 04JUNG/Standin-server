@@ -7,6 +7,7 @@ from converter.skin_spec import (VERSION,EXPRESSION,SKINS,MAX_FBX_BYTES,normaliz
     manifest,manifest_hash,runtime_revision,certified,checked_asset,CSP_CERTIFIED)
 from converter.scene_contract import FBX_MAGIC
 from converter.framing import validate_scope
+from converter.partial_skin import SCOPES
 from converter_api.work_queue import current_work, measured_slot
 SHA=re.compile(r'^[0-9a-f]{64}$')
 
@@ -75,7 +76,7 @@ def register_skin(app,registry,runner):
         if len(data)!=entry['bytes'] or hashlib.sha256(data).hexdigest()!=entry['sha256']:raise ValueError('SKIN_ASSETS_UNAVAILABLE')
         return data
     @app.get('/skin-contract')
-    def contract():
+    def contract(include_cropped: bool = False):
         manifest_sha=manifest_hash()
         entries=tuple(entry for _,_,_,entry in files())
         available,metrics=verification.check(entries,os.getenv('CONVERTER_SKIN_ASSET_ROOT',''),manifest_sha)
@@ -83,10 +84,15 @@ def register_skin(app,registry,runner):
             asset_manifest_sha256=manifest_sha,**metrics),sort_keys=True))
         targets=[dict(character_id=cid,character_sha256=row['character_sha256'],output_scope='full',skin_ids=[sid for sid in row['textures'] if certified(row['character_sha256'],'full',dict(version=VERSION,id=sid))]) for cid,row in manifest()['models'].items()]
         targets=[row for row in targets if row['skin_ids']]
+        # Existing clients consume only CSP-tested full targets. Crops use the same
+        # pinned neutral textures, with independent geometry/UV verification.
+        partial_targets = ([{**target, 'output_scope': scope}
+                            for target in targets for scope in sorted(SCOPES)]
+                           if include_cropped else [])
         assets=[dict(character_id=cid,kind=kind,skin_id=sid,sha256=entry['sha256'],bytes=entry['bytes'],url='/skin-assets/'+entry['sha256']) for cid,kind,sid,entry in files()]
         return JSONResponse(dict(version=VERSION,expression=EXPRESSION,enabled=enabled(),assets_available=available,
             csp_certified=bool(targets),acceptance_scope='posed-fbx-import',runtime_revision=runtime_revision(),
-            asset_manifest_sha256=manifest_hash(),asset_version=manifest()['revision'],skins=list(SKINS),supported_targets=targets,
+            asset_manifest_sha256=manifest_hash(),asset_version=manifest()['revision'],skins=list(SKINS),supported_targets=targets + partial_targets,
             candidate_models={cid:{k:v for k,v in row.items() if k not in ('uv','textures','preview_textures')} for cid,row in manifest()['models'].items()},assets=assets,
             zero='default-legacy-byte-preserving',order=['skin','outline']),headers={'Cache-Control':'no-store'})
     @app.get('/skin-assets/{digest}')
@@ -107,11 +113,11 @@ def register_skin(app,registry,runner):
         if settings['id']=='default':raise ApiProblem(400,'SKIN_DEFAULT_USE_LEGACY','use the original FBX')
         if not enabled():raise ApiProblem(503,'SKIN_DISABLED','skin preparation unavailable')
         row=manifest()['models'].get(character_id)
-        if not row or row['character_sha256']!=character_sha256 or output_scope!='full':raise ApiProblem(422,'SKIN_UNSUPPORTED','unsupported skin target')
+        if not row or row['character_sha256']!=character_sha256 or output_scope not in ('full', *SCOPES):raise ApiProblem(422,'SKIN_UNSUPPORTED','unsupported skin target')
         try:
             if registry.metadata(character_id).sha256!=character_sha256:raise ValueError('changed')
         except Exception:raise ApiProblem(409,'SKIN_BINDING_MISMATCH','skin character binding changed')
-        if not certified(character_sha256,output_scope,settings):raise ApiProblem(503,'SKIN_NOT_CSP_CERTIFIED','skin import acceptance incomplete')
+        if not certified(character_sha256,'full',settings):raise ApiProblem(503,'SKIN_NOT_CSP_CERTIFIED','skin import acceptance incomplete')
         try:checked_asset(character_id,character_sha256,settings)
         except (ValueError,OSError):raise ApiProblem(503,'SKIN_ASSETS_UNAVAILABLE','approved skin assets unavailable')
         data=fbx.file.read(MAX_FBX_BYTES+1)
@@ -126,5 +132,5 @@ def register_skin(app,registry,runner):
         except (ValueError,OSError) as exc:
             code=str(exc) if str(exc) in ('SKIN_UV_INCOMPATIBLE','SKIN_OUTLINE_ORDER','SKIN_ASSETS_UNAVAILABLE') else 'SKIN_INTEGRITY_ERROR'
             raise ApiProblem(422 if code in ('SKIN_UV_INCOMPATIBLE','SKIN_OUTLINE_ORDER') else 503 if code=='SKIN_ASSETS_UNAVAILABLE' else 500,code,'skin file verification failed')
-        if receipt.get('csp_certified') is not True:raise ApiProblem(503,'SKIN_NOT_CSP_CERTIFIED','skin import acceptance incomplete')
+        if output_scope == 'full' and receipt.get('csp_certified') is not True:raise ApiProblem(503,'SKIN_NOT_CSP_CERTIFIED','skin import acceptance incomplete')
         checkpoint();return JSONResponse(dict(artifact_contract='textured-fbx-v1',fbx_base64=base64.b64encode(output).decode('ascii'),fbx_sha256=receipt['fbx_sha256'],receipt=receipt),headers={'Cache-Control':'private, no-store'})

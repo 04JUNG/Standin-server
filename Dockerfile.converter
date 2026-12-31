@@ -153,6 +153,7 @@ COPY converter_api/skin.py /app/converter_api/skin.py
 COPY converter_api/skin_asset_cache.py /app/converter_api/skin_asset_cache.py
 COPY converter_api/appearance_cache.py /app/converter_api/appearance_cache.py
 COPY converter/skin_spec.py /app/converter/skin_spec.py
+COPY converter/partial_skin.py /app/converter/partial_skin.py
 COPY converter/skin_fbx.py /app/converter/skin_fbx.py
 COPY converter/skin_worker.py /app/converter/skin_worker.py
 COPY converter/skin_assets.v1.json /app/converter/skin_assets.v1.json
