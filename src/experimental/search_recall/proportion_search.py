@@ -6,6 +6,7 @@ from .analyze import frame
 from .evaluate import validation
 from .robust_geometry import shortlist as robust_shortlist
 from .robust_geometry import soften
+from src.search_computation import cached_search_work
 
 CHAINS = ((5, 7, 9), (6, 8, 10), (11, 13, 15), (12, 14, 16))
 
@@ -24,6 +25,13 @@ def proportional_costs(camera, evidence, part):
     query, ok = frame(evidence['keypoints'], part, mask)
     if not ok:
         return None
+    lower_hidden = evidence['lower_body_observed'] is False
+    key = (id(camera), part, query.tobytes(), mask.tobytes(), confidence.tobytes(), lower_hidden)
+    return cached_search_work('limb_proportions', key, lambda: _proportions(
+        camera, part, mask, confidence, query, lower_hidden), limit=16)
+
+
+def _proportions(camera, part, mask, confidence, query, lower_hidden):
     gallery, valid = camera.frames[part]
     anchors = [5, 6] if part == 'upper' else [5, 6, 11, 12]
     if part == 'upper':
@@ -37,12 +45,17 @@ def proportional_costs(camera, evidence, part):
     roll = np.clip(np.arctan2(cross, dot), -.45, .45)
     sine, cosine = np.sin(roll), np.cos(roll)
 
-    def rotate(points):
-        x, y = points[..., 0], points[..., 1]
-        return np.stack((x * cosine - y * sine, x * sine + y * cosine), axis=-1)
+    # Operate on the two coordinate planes directly. Avoid building and
+    # reducing a new (..., 2) array for every segment of each limb.
+    def rotate(x, y):
+        return x * cosine - y * sine, x * sine + y * cosine
 
-    anchor_cost = np.mean([np.linalg.norm(rotate(gallery[..., joint, :]) - query[joint], axis=-1)
-                           for joint in anchors], axis=0)
+    def position_error(xy, joint):
+        dx, dy = xy[0] - query[joint, 0], xy[1] - query[joint, 1]
+        return np.sqrt(dx * dx + dy * dy)
+
+    roots = {j: rotate(gallery[..., j, 0], gallery[..., j, 1]) for j in anchors}
+    anchor_cost = np.mean([position_error(roots[j], j) for j in anchors], axis=0)
     chain_costs = []
     chain_weights = []
     used = list(anchors)
@@ -50,7 +63,7 @@ def proportional_costs(camera, evidence, part):
         base, middle, end = chain
         if not mask[base]:
             continue
-        parents = rotate(gallery[..., base, :])
+        parents = roots[base]
         parent = base
         chain_sum = np.zeros_like(roll)
         total_weight = 0.
@@ -60,14 +73,17 @@ def proportional_costs(camera, evidence, part):
             q_dir, q_length = direction(query[joint] - query[parent])
             if q_length < .02:
                 continue
-            segment = rotate(gallery[..., joint, :] - gallery[..., parent, :])
-            g_dir, g_length = direction(segment)
+            gx, gy = rotate(gallery[..., joint, 0] - gallery[..., parent, 0],
+                            gallery[..., joint, 1] - gallery[..., parent, 1])
+            g_length = np.sqrt(gx * gx + gy * gy)
+            divisor = np.maximum(g_length, 1e-6)
+            gx, gy = gx / divisor, gy / divisor
             # Allow different limb proportions, while retaining some evidence
             # from projected length for foreshortening and physical contact.
             adjusted = .4 * g_length + .6 * np.clip(q_length, .5 * g_length, 2. * g_length)
-            projected = parents + g_dir * adjusted[..., None]
-            position = np.linalg.norm(projected - query[joint], axis=-1)
-            angle_cost = (1. - np.clip(g_dir @ q_dir, -1., 1.)) * .5
+            projected = parents[0] + gx * adjusted, parents[1] + gy * adjusted
+            position = position_error(projected, joint)
+            angle_cost = (1. - np.clip(gx * q_dir[0] + gy * q_dir[1], -1., 1.)) * .5
             cost = np.minimum(position, 1.) + .3 * np.maximum(position - 1., 0.) + .42 * angle_cost
             weight = float(min(confidence[parent], confidence[joint]))
             if parent == base and joint == end:
@@ -78,7 +94,7 @@ def proportional_costs(camera, evidence, part):
             parents, parent = projected, joint
         if total_weight:
             chain_costs.append(chain_sum / total_weight)
-            chain_weights.append(total_weight * (.45 if base >= 11 and evidence['lower_body_observed'] is False else 1.))
+            chain_weights.append(total_weight * (.45 if base >= 11 and lower_hidden else 1.))
     if not chain_costs:
         return None
     limbs = np.stack(chain_costs)

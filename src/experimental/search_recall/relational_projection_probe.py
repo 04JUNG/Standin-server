@@ -1,6 +1,7 @@
 """Retrieve sketches by aligned joint positions and projected joint bends."""
 
 import numpy as np
+from . import view_kernel
 from .crop_joints import FLIP
 
 TRIPLES = ((5, 7, 9), (6, 8, 10), (11, 13, 15), (12, 14, 16))
@@ -15,8 +16,9 @@ def bend(points, start, middle, stop):
 
 
 class RelationalProjection:
-    def __init__(self, camera):
+    def __init__(self, camera, fitter=None):
         self.camera = camera
+        self.fitter = fitter
         self.bends = {triple: bend(camera.projections, *triple) for triple in TRIPLES}
 
     def costs(self, observation, part, *, reverse=False):
@@ -39,7 +41,29 @@ class RelationalProjection:
         if norm < 6:
             return None
         query /= norm
-        gallery = self.camera.projections[:, :, selected].copy()
+        cost = self._score_views(selected, weights, query)
+        return self._add_bends(cost, points, scores, mask, selected, end)
+
+    def _score_views(self, selected, weights, query):
+        result = None
+        if self.fitter is not None:
+            result = view_kernel.score(self.fitter._projection_axes, selected, weights, query,
+                                       self.camera.valid.shape, max_roll=1.57,
+                                       roll_penalty=.040, stretch=True)
+        if result is None:
+            return self._fit(selected, weights, query)
+        cost = result[0]
+        # Non-vectorized BLAS rows can use a different summation order.
+        # Include a full vector before the tail to preserve the dispatch
+        # (in particular, a lone row would select a dot product).
+        tail = cost.shape[1] % 16
+        if tail:
+            last = slice(-16 - tail, None)
+            cost[:, last] = self._fit(selected, weights, query, last)
+        return cost
+
+    def _fit(self, selected, weights, query, poses=slice(None)):
+        gallery = self.camera.projections[:, poses, selected].copy()
         gallery -= np.einsum('vpjd,j->vpd', gallery, weights)[..., None, :]
         gx, gy = gallery[..., 0], gallery[..., 1]
         qx, qy = query.T
@@ -59,6 +83,9 @@ class RelationalProjection:
         distance = np.hypot(dx, dy)
         cost = (np.minimum(distance, .5) + .45 * np.maximum(distance - .5, 0)) @ weights
         cost += .040 * np.abs(roll) + .055 * np.abs(np.log(stretch))
+        return cost
+
+    def _add_bends(self, cost, points, scores, mask, selected, end):
         total = 0.
         angular = np.zeros_like(cost)
         for triple in TRIPLES:

@@ -200,6 +200,7 @@ class GeminiSpecPlanner:
 
     def __call__(self, text, previous, feedback, remaining):
         from google.genai import types
+        from .config import GEMINI_FLASH_LITE
         from .natural_pose import generation_settings
         from .vlm.openai_transport import content_client
         provider, _ = generation_settings()
@@ -226,13 +227,17 @@ class GeminiSpecPlanner:
             '검증 실패시 사유를 고치되 원문 핵심 동작은 유지. 통과 판정은 서버만 한다.')
         request = dict(context=self.context, user_pose_text=text,
                        previous_proposal=previous, validator_feedback=feedback)
+        # Flash-Lite uses thinking levels, not the legacy token budget.
+        if provider == "gemini" and self.model == GEMINI_FLASH_LITE:
+            options = dict(thinking_config=types.ThinkingConfig(thinking_level="minimal"))
+        else:
+            options = dict(temperature=0, thinking_config=types.ThinkingConfig(thinking_budget=0))
         # No SDK automatic retries: outer loop owns retry/deadline policy.
         with content_client(provider, timeout_ms=max(1, int(remaining*1000))) as client:
             response = generate_metered(client, model=self.model,
                 contents=json.dumps(request, ensure_ascii=False),
                 config=types.GenerateContentConfig(system_instruction=system,
-                    response_mime_type='application/json', temperature=0,
-                    max_output_tokens=6000, thinking_config=types.ThinkingConfig(thinking_budget=0)))
+                    response_mime_type='application/json', max_output_tokens=6000, **options))
         if not response.text or len(response.text) > 60000:
             raise ValueError('empty_or_oversized_spec')
         return json.loads(response.text)

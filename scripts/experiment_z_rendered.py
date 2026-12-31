@@ -128,8 +128,10 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
     wy = -(yy-size/2)/scale+cy
     depth = np.full((size,size), np.inf)
     surface_ids = np.full((size,size), -1, dtype=np.int16)
-    canvas = np.full((size,size,3), 246., dtype=float)
-    light = unit(np.array([-.5,.7,-1.]))
+    # Rough strokes depend on visible surface IDs, never on lighting.
+    if style == "solid":
+        canvas = np.full((size,size,3), 246., dtype=float)
+        light = unit(np.array([-.5,.7,-1.]))
     for object_id, (center, radii, basis, color) in enumerate(objects):
         extent = np.abs(basis)@radii
         if distance is None:
@@ -159,7 +161,6 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
             dz = (-linear-np.sqrt(np.maximum(discriminant,0)))/q[2,2]
             z = dz+center[2]
             visible = (discriminant>=0)&(z<depth[y0:y1,x0:x1])
-            normals = np.stack((dx,dy,dz),axis=-1)@q.T
         else:
             rays = np.stack((wx[y0:y1,x0:x1],wy[y0:y1,x0:x1],
                              np.ones((y1-y0,x1-x0))),axis=-1)
@@ -170,11 +171,15 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
             ray_depth = (-linear-np.sqrt(np.maximum(discriminant,0)))/quadratic
             z=ray_depth-distance
             visible=(discriminant>=0)&(ray_depth>.1)&(z<depth[y0:y1,x0:x1])
-            normals=(origin+rays*ray_depth[...,None])@q.T
-        normals /= np.maximum(np.linalg.norm(normals,axis=-1,keepdims=True),1e-8)
-        diffuse = np.maximum(normals@light,0)
-        rgb = np.clip(color*(.48+.52*diffuse[...,None]),0,255)
-        canvas[y0:y1,x0:x1][visible] = rgb[visible]
+        if style == "solid":
+            if distance is None:
+                normals = np.stack((dx,dy,dz),axis=-1)@q.T
+            else:
+                normals=(origin+rays*ray_depth[...,None])@q.T
+            normals /= np.maximum(np.linalg.norm(normals,axis=-1,keepdims=True),1e-8)
+            diffuse = np.maximum(normals@light,0)
+            rgb = np.clip(color*(.48+.52*diffuse[...,None]),0,255)
+            canvas[y0:y1,x0:x1][visible] = rgb[visible]
         depth[y0:y1,x0:x1][visible] = z[visible]
         surface_ids[y0:y1,x0:x1][visible] = object_id
     plane=points[:,:2] if distance is None else points[:,:2]/(points[:,2,None]+distance)
@@ -185,7 +190,7 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
         # No existing image is filtered, traced by a model, or used as input.
         # Depth-buffer boundaries retain occlusion; only the stroke varies.
         import cv2
-        drawing = Image.new("RGB", (size*2,size*2), "white")
+        drawing = Image.new("L", (size*2,size*2), 255)
         pen = ImageDraw.Draw(drawing)
         rng = np.random.default_rng(seed)
         for object_id in range(len(objects)):
@@ -197,13 +202,13 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
                     continue
                 path = cv2.approxPolyDP(contour,.65,True).reshape(-1,2).astype(float)
                 path = np.concatenate((path,path[:1]))
-                pen.line([tuple(v*2) for v in path],fill=(80,80,80),width=2)
+                pen.line((path*2).ravel().tolist(),fill=80,width=2)
                 # Subpixel duplicate strokes imitate the inspected roughs;
                 # the underlying projected joint coordinates never change.
                 if len(path)>8:
                     jitter = rng.normal(0,.65,path.shape)
-                    pen.line([tuple(v*2) for v in path+jitter],fill=(175,175,175),width=1)
-        return drawing.resize((size,size),Image.Resampling.LANCZOS), projected
+                    pen.line(((path+jitter)*2).ravel().tolist(),fill=175,width=1)
+        return drawing.resize((size,size),Image.Resampling.LANCZOS).convert("RGB"), projected
     return Image.fromarray(canvas.astype(np.uint8)), projected
 
 

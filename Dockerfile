@@ -6,6 +6,14 @@
 # ⚠ 포즈 라이브러리(data/)는 이미지에 넣지 않는다 — Mixamo/CMU 재배포 금지 조항 때문에
 #   .gitignore·.dockerignore로 제외돼 있다. 배포 환경에서는 POSE_LIBRARY_URI로
 #   번들을 받아 푼다(src/library_source.py). 로컬은 data/에 직접 둔다.
+FROM python:3.12-slim AS pose-kernel
+COPY src/experimental/search_recall/view_kernel.c /tmp/
+RUN mkdir /kernel && if [ "$(uname -m)" = x86_64 ]; then \
+    apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
+    gcc -O3 -fPIC -shared -mavx2 -mfma -ffp-contract=off -fno-math-errno \
+        -fno-trapping-math -fopenmp-simd -o /kernel/libpose_views.so /tmp/view_kernel.c -lm; \
+    fi
+
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -32,6 +40,7 @@ RUN if [ "$INSTALL_RECALL_PROP_RUNTIME" = "1" ]; then \
     fi
 
 COPY . .
+COPY --from=pose-kernel /kernel/ /app/src/experimental/search_recall/
 
 # 루트로 돌리지 않는다. 라이브러리를 받아 풀 디렉터리를 미리 만들고 소유권을 준다.
 RUN useradd --create-home --uid 10001 standin \
