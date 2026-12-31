@@ -47,6 +47,7 @@ for index,(preset,entry) in enumerate(probe['presets'].items()):
         verification[preset]['poses'][pose]={'finite':True,'scapularLift':lift,'activeCorrectives':sum(k.value>1e-5 for k in m.data.shape_keys.key_blocks)}
         # Save lightweight projected surface geometry for consistent visual QA.
         np.save(release/'qa'/(cid+'-'+pose+'.npy'),co.astype(np.float32))
+    np.save(release/'qa'/(cid+'-preview.npy'), sb.preview_compute(values))
     co=sb.compute(values)[0];faces=[list(p.vertices) for p in m.data.polygons]
     np.save(release/'qa'/(cid+'-neutral.npy'),co.astype(np.float32));np.save(release/'qa'/(cid+'-faces.npy'),np.asarray(faces,dtype=np.int32))
     for name,_ in sb.HANDLERS:
