@@ -51,11 +51,12 @@ def runtime_revision():
              'hand_library.v1.json', 'hand_rig.py', 'framing.py', 'camera.py',
              'shape_bake.py', 'final_artifact.py', 'protocol.py', 'worker.py',
              'reviewed_library.py', 'reviewed_source_fingers.py', 'source_body.py',
-             'reviewed_pose_frames.json', 'body_material.py']
+             'reviewed_pose_frames.json', 'body_material.py', 'partial_skin.py', 'skin_spec.py', 'skin_assets.v1.json']
     from converter.plantar_mode import enabled
     names.append('plantar_mode.py')
     return digest(b''.join(canonical([n, digest((root/n).read_bytes())]) for n in names)
-                  + canonical({'plantar_correction_enabled': enabled()}))
+                  + canonical({'plantar_correction_enabled': enabled(),
+                               'skin_enabled': os.getenv('CONVERTER_SKIN_ENABLED', '').lower() == 'true'}))
 
 
 def checked_runtime():
@@ -253,6 +254,10 @@ def solve_from_body(base_directory, identity, destination, *, checkpoint, encodi
     hand_report = solve_hands(arm, meshes, wanted) if wanted else None
     # Hand choices still bake into the pose; quality screening is no longer a serving gate.
     checkpoint()
+    from converter.partial_skin import SCOPES, install_uv, preview_uv
+    body = identity['body']
+    with_uv = (identity['scope'] in SCOPES and os.getenv('CONVERTER_SKIN_ENABLED', '').lower() == 'true'
+               and install_uv(arm, meshes, body['characterId'], body['characterSha256']))
     crop_report = crop_meshes(arm, meshes, identity['scope'])
     directory = Path(destination); directory.mkdir(parents=True, exist_ok=False)
     # FBX normal import uses Blender's packed split-normal representation. A
@@ -275,6 +280,12 @@ def solve_from_body(base_directory, identity, destination, *, checkpoint, encodi
         runtimeRevision=runtime_revision(), snapshotSha256=digest(snapshot.read_bytes()),
         stagedFbxSha256=digest(staged.read_bytes()),
         handReportSha256=digest(canonical(hand_report)), cropReportSha256=digest(canonical(crop_report)))
+    if with_uv:
+        output_mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
+        surface = output_mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        cropped_uv = preview_uv(surface, body['characterSha256'], model['meshes'][0]['triangles'])
+        atomic_write(directory/'skin-uv.gz', cropped_uv)
+        manifest['skinUvSha256'] = digest(cropped_uv)
     atomic_write(directory/'snapshot.json', canonical(manifest))
     checkpoint()
     # Publish last; an exception/restart can leave private partial files but no
