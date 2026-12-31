@@ -74,12 +74,13 @@ def generate_loop(text, planner, solver, taxonomy, *, budget_s=60., max_retries=
 
 class NaturalLanguagePoseGenerator:
     def __init__(self, rig_path, taxonomy_path, *, budget_s=60., max_retries=3,
-                 model='gemini-3.8-flash', review_dir=None):
+                 model=None, review_dir=None):
         if not 0 < budget_s <= 60 or type(max_retries) is not int or not 0 <= max_retries <= 3:
             raise ValueError('generation budget must be <=60s; retries <=3')
         self.rig = Path(rig_path).resolve()
         self.taxonomy = Path(taxonomy_path).resolve()
-        self.budget_s, self.max_retries, self.model = budget_s, max_retries, model
+        self.budget_s, self.max_retries = budget_s, max_retries
+        self.model = generation_settings()[1] if model is None else model
         self.review_dir = Path(review_dir).resolve() if review_dir else None
 
     def repair_hand_spacing(self, candidate, generation, delta_cm, timeout_s):
@@ -195,7 +196,7 @@ def generation_settings():
     provider = os.getenv('POSE_GENERATION_PROVIDER', 'openai' if CFG.vlm_provider == 'openai' else 'gemini')
     if provider not in {'gemini', 'openai'}:
         raise ValueError('POSE_GENERATION_PROVIDER must be gemini or openai')
-    default = CFG.openai_model if provider == 'openai' else 'gemini-3.8-flash'
+    default = CFG.openai_model if provider == 'openai' else CFG.gemini_model
     model = os.getenv('POSE_GENERATION_MODEL', default)
     if not model or (provider == 'openai') == model.startswith('gemini'):
         raise ValueError('explicit generation model matching its provider required')

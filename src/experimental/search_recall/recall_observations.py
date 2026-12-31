@@ -1,5 +1,7 @@
 """Build recall evidence from a fresh rough and its recognized subjects."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import deepcopy
 import json
 import numpy as np
@@ -46,6 +48,22 @@ from .verify_hypothesis_rank import prop_review_candidate
 from .verify_hypothesis_rank import tilt_candidates
 from .verify_hypothesis_rank import visual_candidates
 
+
+def _configure_pose_session(model, threads=2):
+    # RTMLib 0.0.15 creates a default session and exposes no session options.
+    # Its default pool sees the host's CPU count, exceeding the container's
+    # budget when crop inference overlaps the full-body search. Replace the
+    # CPU session once at startup using the same local model and provider.
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    model.session = ort.InferenceSession(model.onnx_model, sess_options=options,
+                                         providers=['CPUExecutionProvider'])
+
+
 def observation_record(query, scores):
     return dict(joints=query['joint_mask'].tolist(), scores=query['joint_scores'].tolist(),
                 keypoints=query['keypoints'].tolist(), profiles=scores)
@@ -66,9 +84,13 @@ class RecallObservations:
         self.depth = DepthObserver(assets.depth_model)
         self.fitter = FittedGeometry(self.camera)
         self.steep = FittedGeometry(expanded_camera(self.camera))
-        self.bends = RelationalProjection(self.camera)
+        self.bends = RelationalProjection(self.camera, self.fitter)
         self.body_x = RTMPose(str(assets.body_model), model_input_size=(288, 384),
                               backend='onnxruntime', device='cpu')
+        _configure_pose_session(self.crop.pose)
+        self.crop._validate_live_signature()
+        _configure_pose_session(self.body_x)
+        _configure_pose_session(self.depth.model.model)
         self.body_frame = BodyFrameIndex(self.camera)
         self.camera_refitter = CameraRefitter(self.camera)
         self.limb_consensus = LimbConsensus(self.camera)
@@ -90,7 +112,7 @@ class RecallObservations:
         return self.structured.scores(SemanticQuery.from_description(value), value.to_dict(),
                                       legs_observed=lower, refine_arms=True)
 
-    def add_bends(self, record, semantic, *, allow_reverse=False):
+    def bend_costs(self, record, *, allow_reverse=False):
         for part in ('upper', 'full'):
             costs = self.bends.costs(record, part)
             if costs is None:
@@ -102,10 +124,20 @@ class RecallObservations:
                     alternate = self.bends.costs(record, part, reverse=True)
                     if alternate is not None:
                         costs = np.minimum(costs, alternate + .024)
-            record['profiles'][f'{part}_bend'] = profiles(self.ids, costs, semantic, ())
+            yield f'{part}_bend', costs
+
+    def _fit_hypothesis(self, name, query, spatial):
+        # Independent of language and candidate selection. Keep the original
+        # raw order so ties and the voting stages use the same hypotheses.
+        fits = tuple(score_profiles(self.fitter, query, spatial))
+        bends = ()
+        if name in ('original', 'tight_mirror', 'wide_mirror', 'rtmw', 'tight_contrast', 'consensus'):
+            bends = tuple(self.bend_costs(observation_record(query, {}),
+                                          allow_reverse=name not in ('tight_contrast', 'consensus')))
+        return fits, bends
 
     def extract(self, people, path, *, previous=None):
-        """Read the rough without consulting the pose library."""
+        """Extract independent image observations and fit each as it arrives."""
         image, by_person = previous if previous is not None else (_load_bgr(str(path)), {})
         return image, {
             person['index']: by_person[person['index']] if person['index'] in by_person
@@ -114,40 +146,47 @@ class RecallObservations:
         }
 
     def _extract_person(self, person, path, image):
-        hypotheses = tuple(joint_hypotheses(image, person, self.crop, self.depth, path))
-        contrast = contrast_joints(image, person, self.crop)
-        detail = tuple(box_hypotheses(self.body_x, image, person.get('box'),
-                                      person['lower_body_observed']))
+        hypotheses, jobs = [], {}
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pose-fit") as pool:
+            for name, query, spatial in joint_hypotheses(image, person, self.crop, self.depth, path):
+                hypotheses.append((name, query, spatial))
+                jobs[name] = pool.submit(copy_context().run, self._fit_hypothesis, name, query, spatial)
+            contrast = contrast_joints(image, person, self.crop)
+            if contrast is not None:
+                jobs['tight_contrast'] = pool.submit(copy_context().run, self._fit_hypothesis,
+                                                     'tight_contrast', contrast, None)
+            detail = tuple(box_hypotheses(self.body_x, image, person.get('box'),
+                                          person['lower_body_observed']))
+            fits = {name: job.result() for name, job in jobs.items()}
         depth = self.depth.predict(path, person) if any(
             name == 'rtmw' for name, _, _ in hypotheses) else None
-        return dict(hypotheses=hypotheses, contrast=contrast, detail=detail, depth=depth)
+        return dict(hypotheses=tuple(hypotheses), contrast=contrast, detail=detail,
+                    depth=depth, fits=fits)
 
-    def joint_models(self, person, image, description, extracted):
+    def joint_models(self, person, image, description, extracted, *, on_outline=None):
         lower = person['lower_body_observed']
         semantic = self.body_scores(description, lower=lower)
-        models = {}
-        for name, query, spatial in extracted['hypotheses']:
-            measured = {kind: profiles(self.ids, costs, semantic, ())
-                        for kind, costs in score_profiles(self.fitter, query, spatial)}
-            models[name] = observation_record(query, measured)
         # The earlier bend pass used only the upper-body semantic cues.
         relational = self.body_scores(description, lower=False) if lower else semantic
-        for name, record in models.items():
-            if name in ('original', 'tight_mirror', 'wide_mirror', 'rtmw'):
-                self.add_bends(record, relational, allow_reverse=True)
+
+        def score(name, query, spatial, bend_semantic):
+            result = extracted.get('fits', {}).get(name)
+            fits, bends = result if result is not None else self._fit_hypothesis(name, query, spatial)
+            measured = {kind: profiles(self.ids, costs, semantic, ()) for kind, costs in fits}
+            measured.update({kind: profiles(self.ids, costs, bend_semantic, ()) for kind, costs in bends})
+            return observation_record(query, measured)
+
+        models = {name: score(name, query, spatial, relational)
+                  for name, query, spatial in extracted['hypotheses']}
         outline_models = deepcopy(models)
+        if on_outline is not None:
+            on_outline(outline_models)
         strong = extracted['contrast']
         if strong is not None:
-            measured = {kind: profiles(self.ids, costs, semantic, ())
-                        for kind, costs in score_profiles(self.fitter, strong, None)}
-            models['tight_contrast'] = observation_record(strong, measured)
-            self.add_bends(models['tight_contrast'], semantic)
+            models['tight_contrast'] = score('tight_contrast', strong, None, semantic)
         joint_consensus = consensus(models, image.shape[:2], lower)
         if joint_consensus is not None:
-            measured = {kind: profiles(self.ids, costs, semantic, ())
-                        for kind, costs in score_profiles(self.fitter, joint_consensus, None)}
-            models['consensus'] = observation_record(joint_consensus, measured)
-            self.add_bends(models['consensus'], semantic)
+            models['consensus'] = score('consensus', joint_consensus, None, semantic)
         for name in models_for({'models': models}):
             for label, costs in candidate_scores(models[name], lower, self.fitter, self.steep):
                 models[name]['profiles'][label] = profiles(self.ids, costs, semantic, ())
@@ -214,7 +253,7 @@ class RecallObservations:
                 top = [[pid, round(score, 6)] for pid, score in ranked(self.ids, values, 60)]
                 language[field] = dict(top=top, role_count=role_count)
 
-    def visual_profiles(self, path, image, person, count, outline_models, occluded, language):
+    def outline_profile(self, path, person, count, outline_models, language):
         result = {}
         queries = prepare_queries(self.outline, path, person, outline_models, count)
         if queries:
@@ -225,6 +264,10 @@ class RecallObservations:
                     costs[pid] = min(values)
             result['outline'] = dict(top=[[pid, round(float(np.exp(-4 * costs[pid])), 6)]
                                            for pid in sorted(costs, key=costs.get)])
+        return result
+
+    def ink_profile(self, image, person, count, occluded, language):
+        result = {}
         if count == 1:
             raster = self.ink.prepare(image, person.get('box'))
             if raster is not None:
@@ -250,11 +293,19 @@ class RecallObservations:
             raw = person['dynamic_search']['description_evidence'].get('description') or {}
             cues = by_person[i]
             text = self.text_profiles(raw)
-            outline, occluded, semantic = self.joint_models(person, image, raw, cues)
-            appearance = self.visual_profiles(path, image, person, len(people), outline, occluded, text)
-            for field, scores in self.clauses.search(raw):
-                text[field] = dict(top=[[pid, round(score, 6)] for pid, score in ranked(self.clauses.ids, scores, 70)])
-            detailed = self.detailed_models(occluded, person, image, text, semantic, cues)
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pose-outline") as pool:
+                def start_outline(models):
+                    nonlocal outlines
+                    outlines = pool.submit(copy_context().run, self.outline_profile,
+                                           path, person, len(people), models, text.copy())
+
+                outlines = None
+                _, occluded, semantic = self.joint_models(person, image, raw, cues, on_outline=start_outline)
+                ink = self.ink_profile(image, person, len(people), occluded, text)
+                for field, scores in self.clauses.search(raw):
+                    text[field] = dict(top=[[pid, round(score, 6)] for pid, score in ranked(self.clauses.ids, scores, 70)])
+                detailed = self.detailed_models(occluded, person, image, text, semantic, cues)
+                appearance = {**outlines.result(), **ink}
             self.add_text_cues(text, raw, detailed, person['lower_body_observed'])
             result['hypotheses'][i] = occluded
             result['language'][i] = text

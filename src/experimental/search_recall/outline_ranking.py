@@ -1,5 +1,7 @@
 """Compare a rough's local ink with projected pose outlines."""
 
+from functools import lru_cache
+
 import cv2
 import numpy as np
 from src.pose import _load_bgr
@@ -12,6 +14,9 @@ class OutlineRanking:
         from standin_eval.contour_rerank import distance_field, line_mask
 
         self.render_pose = render_pose
+        # Bound to this immutable library instance. Never cache an uploaded
+        # image, the query-specific affine warp, or a user's ranking.
+        self._render = lru_cache(maxsize=512)(self._render)
         self.distance_field = distance_field
         self.line_mask = line_mask
 
@@ -79,6 +84,14 @@ class OutlineRanking:
                                   + delta[..., None, :] - target, axis=-1)
         return matrix, delta, residual @ weights
 
+    def _render(self, index, yaw, pitch, distance, size):
+        image, xy = self.render_pose(self.camera.points[index], yaw, size=size, style='rough',
+                                     pitch=pitch, distance=distance)
+        return self.line_mask(np.asarray(image)).astype(np.uint8), xy
+
+    def _outline(self, index, camera, size):
+        return self._render(index, camera.yaw, camera.pitch, camera.distance, size)
+
     def cost(self, query, pose_id):
         i = self.positions.get(pose_id)
         if i is None:
@@ -105,13 +118,12 @@ class OutlineRanking:
         size, torso = query['size'], query['torso']
         for camera in views:
             try:
-                image, xy = self.render_pose(self.camera.points[i], camera.yaw, size=size, style='rough',
-                                             pitch=camera.pitch, distance=camera.distance)
+                strokes, xy = self._outline(i, camera, size)
             except ValueError:
                 continue
             matrix, translation, error = self.alignment(xy[mask], target, weights)
             affine = np.column_stack((matrix, translation))
-            ink = cv2.warpAffine(self.line_mask(np.asarray(image)).astype(np.uint8), affine,
+            ink = cv2.warpAffine(strokes, affine,
                                  (size, size), flags=cv2.INTER_NEAREST).astype(bool) & query['region']
             if ink.sum() < 30:
                 continue

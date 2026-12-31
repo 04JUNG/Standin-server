@@ -3,7 +3,7 @@ VLM 클라이언트 추상화.
 
 한 provider에 묶이지 않도록 인터페이스로 감싼다(설계 원칙: 기성 모델, 교체 가능).
 - MockVLMClient  : 오프라인 기본. 규칙 기반으로 그럴듯한 결과 반환 → API 키 없이 파이프라인 전체 실행.
-- GeminiVLMClient : gemini-2.5-flash. 저비용·그라운딩·구조화 출력에 강함(2주 스프린트 권장 기본값).
+- GeminiVLMClient : Gemini Flash-Lite 기반 이미지 분석 및 구조화 출력.
 - OpenAIVLMClient : gpt-5-mini. 구조화 출력이 매우 안정적인 대안.
 
 실제 어댑터는 import를 지연시켜 의존성 없이도 mock이 돌아가게 한다.
@@ -20,7 +20,7 @@ import time
 from typing import Optional
 
 from ..schema import VLMAnalysis, BBox, Shot, Action, View, Relationship
-from ..config import CFG
+from ..config import CFG, GEMINI_FLASH_LITE
 from ..body_scope import BodyScope, parse_person_scopes
 from ..person_tags import parse_person_values, stated_value
 from ..logging_setup import log_info, log_warn
@@ -370,7 +370,7 @@ def describe_failure_reason(error: Exception) -> tuple[str, bool, Optional[float
 
 class GeminiVLMClient(BaseVLMClient):
     """Gemini Flash 어댑터 (현행 google-genai SDK). `pip install google-genai pillow`, env GEMINI_API_KEY.
-    모델은 GEMINI_MODEL env로 지정(기본 gemini-2.5-flash). 최신 Flash로 올리려면 그 값을 바꾼다."""
+    모델은 GEMINI_MODEL 환경 변수로 지정한다."""
     provider = "gemini"
 
     def __init__(self, model: Optional[str] = None, *, client=None, sleep=time.sleep,
@@ -378,13 +378,22 @@ class GeminiVLMClient(BaseVLMClient):
         if client is None:
             from google import genai            # 신 SDK: from google import genai
             from google.genai import types
-            import os
             client = genai.Client(
                 api_key=os.environ["GEMINI_API_KEY"],
                 http_options=types.HttpOptions(timeout=getattr(CFG, self.provider + "_request_timeout_ms")),
             )
         self._client = client
         self._model = model or CFG.gemini_model
+        # Both providers must produce the same six-field description for recall-90.
+        recall_default = '1' if os.getenv('ROUTING_RECALL_ASSETS_DIR') else '0'
+        self.single_description_call = (
+            (self.provider, self._model) in {("gemini", GEMINI_FLASH_LITE), ("openai", "gpt-6-luna")}
+            and os.getenv("ROUTING_LUNA_SIX_FIELD_ENABLED", recall_default) == "1"
+        )
+        if self.single_description_call:
+            from .luna_search_description import VERSION, profile
+            profile()
+            self.description_prompt_version = VERSION
         self._sleep = sleep
         self._jitter = jitter
         # 예산 계산의 시계. 테스트가 느린 503을 시뮬레이션하려면 주입할 수 있어야 한다.
@@ -474,6 +483,9 @@ class GeminiVLMClient(BaseVLMClient):
             return None
 
     def describe_people(self, image, boxes: list):
+        if self.single_description_call:
+            from .luna_search_description import describe
+            return describe(self, image, boxes)
         from ..analysis_budget import bounded_deadline
         deadline = bounded_deadline(self._clock() + max(1, CFG.routing_describe_budget_ms) / 1000,
             reserve=max(0, CFG.routing_describe_reserve_ms) / 1000)
@@ -830,19 +842,6 @@ class OpenAIVLMClient(GeminiVLMClient):
         transport = client if client is not None else OpenAIContentClient(
             timeout_ms=CFG.openai_request_timeout_ms)
         super().__init__(selected, client=transport, **kwargs)
-        recall_default = '1' if os.getenv('ROUTING_RECALL_ASSETS_DIR') else '0'
-        self.single_description_call = (selected == 'gpt-6-luna'
-                                        and os.getenv('ROUTING_LUNA_SIX_FIELD_ENABLED', recall_default) == '1')
-        if self.single_description_call:
-            from .luna_search_description import VERSION, profile
-            profile()
-            self.description_prompt_version = VERSION
-
-    def describe_people(self, image, boxes: list):
-        if self.single_description_call:
-            from .luna_search_description import describe
-            return describe(self, image, boxes)
-        return super().describe_people(image, boxes)
 
 
 def build_vlm_client() -> BaseVLMClient:

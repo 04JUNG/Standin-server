@@ -1,10 +1,12 @@
 """Fit observable joints over 117 views, optionally using independent depth."""
 
 from dataclasses import asdict
+from functools import cached_property
 from types import SimpleNamespace
 import numpy as np
 from .evaluate import validation
 from .robust_geometry import soften
+from . import view_kernel
 from src.camera_search import Camera
 from src.camera_search import project
 from src.search_computation import cached_search_work
@@ -79,6 +81,9 @@ class AlternatePoseObserver(DepthObserver):
                     independent_pose=True)
 
 
+_FIT_BLOCK = 8192
+
+
 class FittedGeometry:
     def __init__(self, camera):
         self.camera = camera
@@ -100,6 +105,10 @@ class FittedGeometry:
                 views.append(np.sin(pitch) * y + np.cos(pitch) * yaw_depth)
             self.depth_projections = np.asarray(views, dtype=np.float32)
         return self.depth_projections
+
+    def prepare(self):
+        """Build the shared coordinate planes before accepting requests."""
+        return self._projection_axes
 
     def head_centers(self):
         if self.head_projections is None:
@@ -132,6 +141,61 @@ class FittedGeometry:
             limit=100,
         )
 
+    @cached_property
+    def _projection_axes(self):
+        # Immutable camera library, packed once. Consecutive entries in each
+        # joint are independent (view, pose) pairs in the original order.
+        xy = self.camera.projections
+        axes = xy.reshape(-1, *xy.shape[2:]).transpose(2, 1, 0).copy()
+        # The fits only select joints 5..16. Reserve slot zero for the
+        # corrected head centre, including when the native kernel is enabled.
+        if hasattr(self.camera, 'points') or self.head_projections is not None:
+            axes[:, 0] = self.head_centers().reshape(-1, 2).T
+        axes.setflags(write=False)
+        return axes
+
+    def _fit_views(self, selected, weights, query, max_roll, roll_penalty, head_anchor):
+        joints = np.append(selected, 0) if head_anchor else selected
+        result = view_kernel.score(self._projection_axes, joints, weights, query,
+                                   self.camera.projections.shape[:2], max_roll=max_roll,
+                                   roll_penalty=roll_penalty)
+        if result is not None:
+            return result
+        x, y = self._projection_axes
+        qx, qy = query.T
+        wx, wy = qx * weights, qy * weights
+        costs = np.empty(x.shape[1], dtype=x.dtype)
+        valid = np.empty(costs.shape, dtype=bool)
+
+        def weighted(values, factors):
+            return np.einsum('jn,j->n', values, factors)
+
+        # Bound temporary arrays independently of the size of the gallery.
+        # Advanced indexing creates private blocks for the in-place centering.
+        for start in range(0, len(costs), _FIT_BLOCK):
+            block = slice(start, start + _FIT_BLOCK)
+            gx, gy = x[joints, block], y[joints, block]
+            gx -= weighted(gx, weights)
+            gy -= weighted(gy, weights)
+            dot = weighted(gx, wx) + weighted(gy, wy)
+            cross = weighted(gx, wy) - weighted(gy, wx)
+            angle = np.clip(np.arctan2(cross, dot), -max_roll, max_roll)
+            sin, cos = np.sin(angle), np.cos(angle)
+            # Preserve the contiguous joint reduction order for both norms
+            # and residuals. Different rounding here can break camera ties.
+            squares = (gx * gx + gy * gy).T.copy()
+            gallery_sq = np.einsum('nj,j->n', squares, weights)
+            valid[block] = gallery_sq > 1e-6
+            numer = np.maximum(dot * cos + cross * sin, 0.)
+            scale = numer / np.maximum(gallery_sq, 1e-6)
+            fx = (gx * cos - gy * sin) * scale
+            fy = (gx * sin + gy * cos) * scale
+            residual = np.hypot(fx - qx[:, None], fy - qy[:, None])
+            loss = np.minimum(residual, .7) + .45 * np.maximum(residual - .7, 0.)
+            costs[block] = np.einsum('nj,j->n', loss.T.copy(), weights) + roll_penalty * np.abs(angle)
+        shape = self.camera.projections.shape[:2]
+        return costs.reshape(shape), valid.reshape(shape)
+
     def _costs(self, evidence, part, depth, *, max_roll, roll_penalty, head_anchor):
         camera = self.camera
         mask = np.asarray(evidence['joint_mask'], dtype=bool)
@@ -145,14 +209,12 @@ class FittedGeometry:
             weights[selected >= 13] *= .40
         points = np.asarray(evidence['keypoints'], dtype=np.float32)
         query = points[selected]
-        gallery = camera.projections[:, :, selected].copy()
         if head_anchor:
             landmarks = mask[:5] & (confidence[:5] >= .43) & np.isfinite(points[:5]).all(axis=1)
             if landmarks.sum() < 3:
                 return None
             center = np.average(points[:5][landmarks], axis=0, weights=confidence[:5][landmarks])
             query = np.vstack((query, center))
-            gallery = np.concatenate((gallery, self.head_centers()[:, :, None, :]), axis=2)
             weights = np.append(weights, np.float32(.75))
         weights /= weights.sum()
         query -= weights @ query
@@ -160,22 +222,7 @@ class FittedGeometry:
         if q_scale < 1e-6:
             return None
         query /= q_scale
-        gallery -= np.einsum('cpjd,j->cpd', gallery, weights)[..., None, :]
-        gx, gy = gallery[..., 0], gallery[..., 1]
-        qx, qy = query.T
-        dot = gx @ (qx * weights) + gy @ (qy * weights)
-        cross = gx @ (qy * weights) - gy @ (qx * weights)
-        angle = np.clip(np.arctan2(cross, dot), -max_roll, max_roll)
-        sin, cos = np.sin(angle), np.cos(angle)
-        gallery_sq = np.einsum('cpj,j->cp', gx * gx + gy * gy, weights)
-        numer = np.maximum(dot * cos + cross * sin, 0.)
-        scale = numer / np.maximum(gallery_sq, 1e-6)
-        fx = (gx * cos[..., None] - gy * sin[..., None]) * scale[..., None]
-        fy = (gx * sin[..., None] + gy * cos[..., None]) * scale[..., None]
-        residual = np.hypot(fx - qx, fy - qy)
-        costs = np.einsum('cpj,j->cp', np.minimum(residual, .7) + .45 * np.maximum(residual - .7, 0.),
-                          weights)
-        costs += roll_penalty * np.abs(angle)
+        costs, nonzero = self._fit_views(selected, weights, query, max_roll, roll_penalty, head_anchor)
         if depth is not None:
             relative_z, reliable = depth
             depth_joints = selected[reliable[selected]]
@@ -185,7 +232,7 @@ class FittedGeometry:
         present = np.all(camera.scores[:, selected] >= .3, axis=-1)
         if head_anchor:
             present &= camera.scores[:, 0] >= .3
-        costs = np.where(camera.valid & present[None, :] & (gallery_sq > 1e-6), costs, np.inf)
+        costs = np.where(camera.valid & present[None, :] & nonzero, costs, np.inf)
         views = np.argmin(costs, axis=0)
         return costs[views, np.arange(len(camera.pose_ids))], views
 

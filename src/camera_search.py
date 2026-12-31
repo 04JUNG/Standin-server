@@ -115,7 +115,13 @@ class CameraIndex:
         q,ok=frame(points,part,m)
         if not ok or not np.isfinite(q[selected]).all():return []
         f,valid=self.frames[part]
-        distances=np.linalg.norm(f[:,:,selected]-q[selected],axis=-1).mean(axis=-1)
+        # Keep the original joint order while working in small view batches.
+        distances=np.empty(valid.shape, dtype=f.dtype)
+        for start in range(0, len(f), 4):
+            block=slice(start, start+4)
+            delta=f[block,:,selected]-q[selected]
+            squared=delta[...,0]*delta[...,0]+delta[...,1]*delta[...,1]
+            distances[block]=np.sqrt(squared).mean(axis=-1)
         present=np.all(self.scores[:,selected]>=.3,axis=-1)
         distances=np.where(self.valid & valid & present[None,:],distances,np.inf)
         best=np.argmin(distances,axis=0);cost=distances[best,np.arange(len(self.pose_ids))]
