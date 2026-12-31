@@ -46,6 +46,22 @@ from .verify_hypothesis_rank import prop_review_candidate
 from .verify_hypothesis_rank import tilt_candidates
 from .verify_hypothesis_rank import visual_candidates
 
+
+def _configure_pose_session(model):
+    # RTMLib 0.0.15 creates a default session and exposes no session options.
+    # Its default pool sees the host's CPU count, exceeding the container's
+    # budget when crop inference overlaps the full-body search. Replace the
+    # CPU session once at startup using the same local model and provider.
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    model.session = ort.InferenceSession(model.onnx_model, sess_options=options,
+                                         providers=['CPUExecutionProvider'])
+
+
 def observation_record(query, scores):
     return dict(joints=query['joint_mask'].tolist(), scores=query['joint_scores'].tolist(),
                 keypoints=query['keypoints'].tolist(), profiles=scores)
@@ -69,6 +85,9 @@ class RecallObservations:
         self.bends = RelationalProjection(self.camera)
         self.body_x = RTMPose(str(assets.body_model), model_input_size=(288, 384),
                               backend='onnxruntime', device='cpu')
+        _configure_pose_session(self.crop.pose)
+        self.crop._validate_live_signature()
+        _configure_pose_session(self.body_x)
         self.body_frame = BodyFrameIndex(self.camera)
         self.camera_refitter = CameraRefitter(self.camera)
         self.limb_consensus = LimbConsensus(self.camera)

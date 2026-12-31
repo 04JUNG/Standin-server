@@ -30,7 +30,10 @@ import time
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
+from copy import deepcopy
 from typing import Annotated, Optional
 
 import numpy as np
@@ -258,6 +261,9 @@ async def lifespan(app: FastAPI):
                 raise ValueError("04J-344 recall requires full-body routing and the Luna six-field profile")
             recall_search = RecallSearch(entries, Path(DB_PATH), Path(CFG.data_dir),
                                          RecallAssets.from_root(recall_assets))
+            for search in (fullbody, recall_search.engine):
+                if search.validator is not None:
+                    search.validator.warm()
     except Exception as exc:
         # 기동 실패는 컨테이너가 뜨지 않는다는 뜻이고, 그 상태에서는 앱이 더 이상
         # 아무것도 보고할 수 없다. 죽기 전에 동기로 한 번 보낸다.
@@ -686,6 +692,13 @@ def _pose_observation_fields(desc):
 
 @share_search_computation()
 def _analyze(file, hint="", rescue="", response=None, *, on_fallback=None):
+    # No worker is started unless a full-body search schedules extraction.
+    # Always join it before the request context (or a failed cut) goes away.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="recall-input") as worker:
+        return _analyze_cut(file, hint, rescue, response, on_fallback, worker)
+
+
+def _analyze_cut(file, hint, rescue, response, on_fallback, worker):
     try:
         rescue_request = parse_rescue_request(rescue)
     except ValueError as exc:
@@ -704,20 +717,23 @@ def _analyze(file, hint="", rescue="", response=None, *, on_fallback=None):
 
     pipe: Pipeline = STATE["pipeline"]
     recall_search = STATE.get("recall_search")
-    extracted = None
+    pending_observations = None
 
-    def prepare_search_observations(people):
-        nonlocal extracted
+    def extract_observations(inputs):
         with span("recall_observations"):
             try:
-                extracted = recall_search.extract_observations(
-                    data, [dict(index=index, **_pose_observation_fields(desc))
-                           for index, desc in people])
+                return recall_search.extract_observations(data, inputs)
             except Exception as exc:
-                # Complete base search first if optional evidence extraction failed.
+                # rerank can retry extraction from the completed cut.
                 log_warn("recall_observations", status="deferred", errorType=type(exc).__name__)
-                return
-        progress.emit(completed=("understanding",))
+                return None
+
+    def prepare_search_observations(people):
+        nonlocal pending_observations
+        # The pipeline may still update quality_trace while searching.
+        inputs = [dict(index=index, **deepcopy(_pose_observation_fields(desc)))
+                  for index, desc in people]
+        pending_observations = worker.submit(copy_context().run, extract_observations, inputs)
 
     options = (dict(prepare_search_observations=prepare_search_observations)
                if recall_search is not None else {})
@@ -817,6 +833,7 @@ def _analyze(file, hint="", rescue="", response=None, *, on_fallback=None):
             ) for person in people
         ):
             on_fallback(output.model_dump(mode="json"))
+        extracted = pending_observations.result() if pending_observations is not None else None
         updated = recall_search.rerank(data, output.model_dump(mode="json"), extracted=extracted)
         updated["inference_metadata"]["pose_search_profile"] = PROFILE
         output = CutResultOut.model_validate(updated)

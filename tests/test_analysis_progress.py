@@ -254,7 +254,8 @@ def test_http_opt_in_same_analysis_and_final_json_model(monkeypatch):
     assert fallback_results[0]["people"][0]["candidates"][0]["pose_id"] == "base_pose"
 
 
-def test_recall_observations_precede_search_and_fallback_precedes_final_ranking(monkeypatch):
+@pytest.mark.parametrize("fail", [False, True])
+def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeypatch, fail):
     from io import BytesIO
     from PIL import Image
     from starlette.datastructures import UploadFile
@@ -276,25 +277,39 @@ def test_recall_observations_precede_search_and_fallback_precedes_final_ranking(
     snapshots, calls = [], []
     observed_people = []
     extracted = object()
+    started, release = Event(), Event()
 
     def extract(_data, people):
-        assert snapshots[-1]["stage"] == "understanding"
         assert vlm.calls
-        assert pipe._fullbody_search.camera.calls == 0
         observed_people.extend(people)
         calls.append("observations")
+        started.set()
+        if not release.wait(5):
+            calls.append("timeout")
+        calls.append("finished")
+        if fail:
+            raise ValueError("optional extraction failed")
         return extracted
 
     def fallback(cut):
+        assert started.wait(5)
+        calls.append("fallback")
+        release.set()
         assert snapshots[-1]["stage"] == "searching"
         assert "searching" not in snapshots[-1]["completedStages"]
         assert all(p["pose_presentation"]["library_candidates"] for p in cut["people"])
         for observed, person in zip(observed_people, cut["people"], strict=True):
-            assert all(person[key] == value for key, value in observed.items())
-        calls.append("fallback")
+            # Extraction must keep the input trace that existed before the
+            # search added its results, including the same visible joints.
+            trace = observed["quality_trace"]
+            assert "dynamic_refine_candidate_count" not in trace
+            assert {k: person["quality_trace"][k] for k in trace} == trace
+            for key, value in observed.items():
+                if key != "quality_trace":
+                    assert person[key] == value
 
     def rerank(_data, cut, **kwargs):
-        assert kwargs["extracted"] is extracted
+        assert kwargs["extracted"] is (None if fail else extracted)
         assert snapshots[-1]["stage"] == "searching"
         calls.append("rank")
         return cut
@@ -306,7 +321,7 @@ def test_recall_observations_precede_search_and_fallback_precedes_final_ranking(
     data.seek(0)
     with capture_progress(snapshots.append):
         result = api._analyze(UploadFile(data, filename="rough.png"), on_fallback=fallback)
-    assert calls == ["observations", "fallback", "rank"]
+    assert calls == ["observations", "fallback", "finished", "rank"]
     assert len(result.people) == 2
     assert len(vlm.calls) == 1
     assert "searching" in snapshots[-1]["completedStages"]

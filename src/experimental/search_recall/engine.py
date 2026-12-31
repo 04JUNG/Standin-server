@@ -1,4 +1,6 @@
 """Fresh-input recall profile for the inference server."""
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import copy, deepcopy
 from dataclasses import dataclass
 import hashlib
@@ -18,7 +20,7 @@ from . import service_context as service
 from .crop_joints import RotatedCropJoints
 from .cross_chest_batch import replay as replay_cross_chest
 from .display import prepare_engine as prepare_baseline
-from .fitted_geometry import AlternatePoseObserver, DepthObserver, FittedGeometry
+from .fitted_geometry import AlternatePoseObserver, DepthObserver
 from .hand_geometry import HandContactIndex, VERSION as HAND_INDEX_VERSION
 from .learned_fusion import FOLDS, fold
 from .overnight_search import BoneEvidence, COMPOUND_CONTACT_EXPERIMENT, replay
@@ -74,7 +76,6 @@ class RecallSearch:
             entries, copy(semantic), camera, semantic_weight=API_SEMANTIC_WEIGHT,
             enable_waist_down_pair=True, enable_cross_chest_hint=True)
         self.bone = BoneEvidence(camera)
-        self.fitted = FittedGeometry(camera)
         self.structured = StructuredIndex(self.engine)
         self.crop = RotatedCropJoints(assets.pose_manifest, AlternatePoseObserver(assets.depth_model))
         self.crop.rotation_fallback = True
@@ -87,6 +88,7 @@ class RecallSearch:
             raise ValueError('Unexpected compound ranking weights')
         self.weights = weights
         self.verified_recall = VerifiedRecall(self.engine, assets, paths['tags'])
+        self.fitted = self.verified_recall.observations.fitter
         self.observation_lock = Lock()
         self.lock = Lock()
 
@@ -141,9 +143,15 @@ class RecallSearch:
                 with self.observation_lock:
                     extracted = self.verified_recall.observations.extract(people, image, previous=extracted)
             with self.lock:
-                observations = self.verified_recall.observe(cut, image, extracted=extracted)
+                # Replay mutates its own cut. Observations read the original
+                # with separate encoders and image models. Join both before
+                # ranking, releasing the lock or removing the image.
                 candidate = deepcopy(cut)
-                self._search(candidate, image, weights)
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="recall-observe") as worker:
+                    pending = worker.submit(copy_context().run, self.verified_recall.observe,
+                                            cut, image, extracted=extracted)
+                    self._search(candidate, image, weights)
+                    observations = pending.result()
                 return self.verified_recall.rerank(candidate, digest, observations)
 
     def close(self):

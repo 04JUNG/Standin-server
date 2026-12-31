@@ -193,11 +193,19 @@ class WholePoseValidator:
         self.shapes=shapes or {}
         self.positions={pid:i for i,pid in enumerate(camera.pose_ids)}
 
-    def check(self,required,pid):
-        if not required['active']:return dict(status='not_required',checks={},conflicts=[],unknown=[])
+    def _measure(self, pid):
         if pid not in self.cache:
             i=self.positions[pid];self.cache[pid]=measure(self.camera.points[i],self.camera.scores[i])
-        observed=self.cache[pid];record=self.records.get(pid,{})
+        return self.cache[pid]
+
+    def warm(self):
+        """Measure the immutable gallery once before accepting live requests."""
+        for pid in self.positions:
+            self._measure(pid)
+
+    def check(self,required,pid):
+        if not required['active']:return dict(status='not_required',checks={},conflicts=[],unknown=[])
+        observed=self._measure(pid);record=self.records.get(pid,{})
         meta=record.get('meta') or {};groups=record.get('groups') or {}
         postures={t['value'] for group in groups.values() for t in group if t.get('field')=='posture'}
         bound=meta.get('bvh_sha256')==self.camera.hashes.get(pid) and bool(meta.get('bvh_sha256'))

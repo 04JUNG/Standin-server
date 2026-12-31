@@ -620,15 +620,18 @@ def replay(engine, bone, person, experiment, crop, path, fitted=None, depth_obse
                         backend='geometry_117_local_rotated_crop', observation_scope='full')
         assert [h['pose_id'] for h in options['position_80']] == [
             h['pose_id'] for h in previous['branches']['geometry']['hits']]
-        hits = (shortlist(self, query, required, original, options['position_80'],
-                          soften_shape=experiment in ('robust_soft_80', 'robust_soft_rrf_80'))
-                if use_robust else options['position_80' if positional else experiment])
         fit = None
         if use_proportions:
+            # proportional_shortlist already builds the robust shortlist.
             if use_limb_fit:
                 part = 'upper' if query['coverage_class'] == 'upper_only' else 'full'
                 fit = proportional_costs(self.camera, query, part)
             hits = proportional_shortlist(self, query, required, original, options['position_80'], fit=fit)
+        elif use_robust:
+            hits = shortlist(self, query, required, original, options['position_80'],
+                             soften_shape=experiment in ('robust_soft_80', 'robust_soft_rrf_80'))
+        else:
+            hits = options['position_80' if positional else experiment]
         if fitted is not None and experiment.startswith('fitted_'):
             hits = fitted.shortlist(self, query, required, original, options['position_80'], depth)
         if relation is not None:
