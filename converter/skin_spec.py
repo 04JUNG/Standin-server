@@ -38,7 +38,7 @@ def manifest_hash():return hashlib.sha256(MANIFEST.read_bytes()).hexdigest()
 def runtime_revision():
     root=Path(__file__).parent
     return hashlib.sha256(b''.join((root/name).read_bytes().replace(b'\r\n',b'\n') for name in
-        ('skin_spec.py','skin_fbx.py','skin_worker.py','skin_assets.v1.json'))).hexdigest()
+        ('skin_spec.py','skin_fbx.py','skin_worker.py','skin_assets.v1.json','partial_skin.py','framing.py'))).hexdigest()
 
 
 def material_revision():
@@ -50,22 +50,27 @@ def certified(character_sha,scope,skin):
         and (EXPRESSION,manifest_hash(),character_sha,scope,normalize(skin)['id']) in CSP_CERTIFIED)
 
 
+def read_asset(entry):
+    root_value=os.getenv('CONVERTER_SKIN_ASSET_ROOT','')
+    if not root_value:raise ValueError('SKIN_ASSETS_UNAVAILABLE')
+    root=Path(root_value).resolve(strict=True)
+    path=root/entry['path']
+    if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):raise ValueError('SKIN_ASSETS_UNAVAILABLE')
+    data=path.read_bytes()
+    if len(data)!=entry['bytes'] or hashlib.sha256(data).hexdigest()!=entry['sha256']:raise ValueError('SKIN_ASSETS_UNAVAILABLE')
+    return data
+
+
+def checked_uv(row):
+    import gzip
+    return json.loads(gzip.decompress(read_asset(row['uv'])))
+
+
 def checked_asset(character_id,character_sha,skin):
     settings=normalize(skin)
     row=manifest()['models'].get(character_id)
     if not row or row['character_sha256']!=character_sha:raise ValueError('SKIN_UNSUPPORTED')
-    root_value=os.getenv('CONVERTER_SKIN_ASSET_ROOT','')
-    if not root_value:raise ValueError('SKIN_ASSETS_UNAVAILABLE')
-    root=Path(root_value).resolve(strict=True)
-    def read(entry):
-        path=root/entry['path']
-        if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):raise ValueError('SKIN_ASSETS_UNAVAILABLE')
-        data=path.read_bytes()
-        if len(data)!=entry['bytes'] or hashlib.sha256(data).hexdigest()!=entry['sha256']:raise ValueError('SKIN_ASSETS_UNAVAILABLE')
-        return data
-    uv=read(row['uv']);texture=read(row['textures'][settings['id']])
-    import gzip
-    return row,json.loads(gzip.decompress(uv)),texture
+    return row,checked_uv(row),read_asset(row['textures'][settings['id']])
 
 
 def weights_hash(mesh):

@@ -11,12 +11,15 @@ blender --background --factory-startup --disable-autoexec --python-exit-code 1
     --python verify_interactive_binary.py -- <artifact-root>/assets <out>
 """
 import copy
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from converter.protocol import JOB_SCHEMA_VERSION, SOLVER_VERSION, SOLVER_MANIFEST_SHA256  # noqa: E402
@@ -25,7 +28,7 @@ from converter.interactive_adapter import (VERSION, BODY_MODEL_FILE, body_bindin
     read_body_metadata, runtime_revision, shape_binding, solve_from_body)
 from converter.interactive_export import export_bundle  # noqa: E402
 from converter.interactive_scene import capture  # noqa: E402
-from converter.solved_state import V1_ENCODING, SolvedPoseState, canonical  # noqa: E402
+from converter.solved_state import V1_ENCODING, SolvedPoseState, canonical, decode  # noqa: E402
 from converter import solved_state_v2 as v2  # noqa: E402
 
 assets, out = map(Path, sys.argv[sys.argv.index('--') + 1:])
@@ -123,11 +126,19 @@ check('v2 fresh-process reimport matched the binary packet (topology, joints, sk
 
 # 4. Serving path: solve only freezes staged.fbx; a fresh publish process reimports it once,
 #    and its capture is both the display packet and the verified receipt.
-import subprocess
 from converter.interactive_adapter import VERIFIED_DIR
 from converter.interactive_reuse import rebind_export
 worker = Path(__file__).resolve().parents[2]/'converter/interactive_worker.py'
-ip = out/'identity.json'; ip.write_bytes(canonical(identity))
+
+
+def publish_child(selection, destination, encoding):
+    ip = destination/'identity.json'
+    ip.write_bytes(canonical(selection))
+    subprocess.run([binary, '--background', '--factory-startup', '--disable-autoexec',
+        '--python-exit-code', '1', '--python', str(worker), '--', 'publish', 'unused', str(ip), 'unused',
+        str(destination), encoding], check=True)
+
+
 for tag, encoding, reference in (('v1', V1_ENCODING, s1), ('v2', v2.ENCODING, s2)):
     destination = out/f'published-{tag}'
     solve = timed(f'serving_solve_{tag}', lambda: solve_from_body(out/'base-v2', copy.deepcopy(identity), destination,
@@ -136,9 +147,9 @@ for tag, encoding, reference in (('v1', V1_ENCODING, s1), ('v2', v2.ENCODING, s2
           (destination/'staged.fbx').is_file() and not (destination/'packet.json').exists())
     check(f'{tag} solve origin equals the full-capture origin', solve['originBlender']
           == reference.payload['model']['coordinates']['originBlender'])
-    timed(f'publish_child_{tag}', lambda: subprocess.run([binary, '--background', '--factory-startup', '--disable-autoexec',
-        '--python-exit-code', '1', '--python', str(worker), '--', 'publish', 'unused', str(ip), 'unused',
-        str(destination), encoding], check=True, capture_output=True))
+    timed(f'publish_child_{tag}', lambda: publish_child(identity, destination, encoding))
+    check(f'{tag} full body does not publish cropped UVs', not (destination/'skin-uv.gz').exists()
+          and 'skinUvSha256' not in decode((destination/'snapshot.json').read_bytes()))
     published, _ = load_solved(destination)
     check(f'{tag} published packet is byte-identical to the previous in-process reimport packet',
           published.canonical_bytes == reference.canonical_bytes)
@@ -150,6 +161,46 @@ for tag, encoding, reference in (('v1', V1_ENCODING, s1), ('v2', v2.ENCODING, s2
                                                                     published.state_hash, checkpoint=lambda: None))
     check(f'{tag} independent verifier still accepts the published bundle', fallback['verified'] is True
           and fallback['packetModelSha256'] == receipt['packetModelSha256'])
+
+# 5. The synthetic character has no pinned skin. Supply known UVs only in the
+# solve process so the actual crop, FBX round trip and fresh publisher run unmodified.
+from converter import partial_skin
+
+
+def synthetic_uv(arm, meshes, character_id, character_sha256):
+    data = meshes[0].data
+    layer = data.uv_layers.new(name=partial_skin.SOURCE_LAYER)
+    layer.data.foreach_set('uv', [0.25, 0.75] * len(data.loops))
+    return True
+
+
+with patch.dict(os.environ, CONVERTER_SKIN_ENABLED='true'):
+    cropped = copy.deepcopy(identity)
+    cropped['solver']['runtimeSha256'] = runtime_revision()
+    prepare_body(job('body-skin'), cropped, out/'base-skin')
+    cropped['scope'] = 'half'
+    unpinned = out/'unpinned-half'
+    solve_from_body(out/'base-skin', cropped, unpinned, checkpoint=lambda: None)
+    check('unrecognized skin still publishes the crop without UVs',
+          (unpinned/'packet.json').is_file() and not (unpinned/'skin-uv.gz').exists()
+          and 'skinUvSha256' not in decode((unpinned/'snapshot.json').read_bytes()))
+    for scope, encoding in [('half', V1_ENCODING), ('bust', v2.ENCODING)]:
+        cropped['scope'] = scope
+        destination = out/f'published-{scope}'
+        with patch.object(partial_skin, 'install_uv', synthetic_uv):
+            solve_from_body(out/'base-skin', cropped, destination, checkpoint=lambda: None, publish=False)
+        publish_child(cropped, destination, encoding)
+        published, _ = load_solved(destination)
+        manifest = decode((destination/'snapshot.json').read_bytes())
+        uv_path = destination/'skin-uv.gz'
+        uv = json.loads(gzip.decompress(uv_path.read_bytes()))
+        faces = published.payload['model']['meshes'][0]['triangles']
+        check(f'{scope} UVs match the published mesh and snapshot digest',
+              manifest['skinUvSha256'] == sha(uv_path) and uv['source_sha256'] == sha(character)
+              and uv['triangles'] == faces and len(uv['uv']) == len(faces) * 3 and [0.25, 0.75] in uv['uv'])
+        receipt = rebind_export(destination/VERIFIED_DIR, out/f'export-{scope}', destination)
+        check(f'{scope} receipt binds the same cropped FBX',
+              receipt['stateHash'] == published.state_hash and receipt['artifactSha256'] == sha(destination/'staged.fbx'))
 
 (out/'evidence.json').write_text(json.dumps(evidence, indent=2))
 print(json.dumps(evidence, indent=2))
