@@ -7,7 +7,6 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from converter.plantar_mode import enabled, selected
-from scripts.prepare_plantar_deployment import prepare
 
 
 def entry_without_blender(monkeypatch):
@@ -96,19 +95,3 @@ def test_health_serialization_preserves_disabled_mode():
     from converter_api.schemas import HealthResponse
     value = HealthResponse(ok=True, solver_version='fixture', checks={}, plantar_correction_enabled=False)
     assert value.model_dump()['plantar_correction_enabled'] is False
-
-
-def test_production_override_only_changes_converter_environment():
-    task = dict(family='StandinAppConverterTask', cpu='2048', containerDefinitions=[
-        dict(name='body-assets-init', environment=[dict(name='PIN', value='same')]),
-        dict(name='converter', image='unchanged', secrets=[dict(name='TOKEN', valueFrom='same')],
-             environment=[dict(name='OTHER', value='same')])])
-    original = copy.deepcopy(task)
-    prepare(task, '0')
-    environment = task['containerDefinitions'][1]['environment']
-    assert environment.pop() == dict(name='CONVERTER_PLANTAR_CORRECTION_ENABLED', value='0')
-    assert task == original
-    with pytest.raises(ValueError):
-        prepare(dict(family='StandinStagingAppConverterTask'), '0')
-    dockerfile = Path(__file__).resolve().parents[2]/'Dockerfile.converter'
-    assert 'COPY converter/plantar_mode.py /app/converter/plantar_mode.py' in dockerfile.read_text()

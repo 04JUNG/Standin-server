@@ -1,5 +1,6 @@
 """Fresh scene evidence. No saved model answers, per-cut labels or pose IDs."""
 
+from src.ai_meter import generate as generate_metered
 from pathlib import Path
 import hashlib, json, math, os, time
 import numpy as np
@@ -81,7 +82,7 @@ class Reader:
                 if left <= 0:
                     raise TimeoutError("scene evidence budget exhausted")
                 try:
-                    answer = self.adapter._client.models.generate_content(
+                    answer = generate_metered(self.adapter._client,
                         model=self.model_name,
                         contents=[prompt, self.adapter._to_part(str(path))],
                         config=types.GenerateContentConfig(

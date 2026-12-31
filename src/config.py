@@ -126,7 +126,7 @@ class Config:
     pose_model_uri: str = os.getenv("POSE_MODEL_URI", "")
     pose_models_root: str = os.getenv("POSE_MODELS_ROOT", "data/pose-models")
     # manifest + ONNX 2개 다운로드와 검증에 허용하는 전체 wall-clock 예산.
-    # Fargate health-check grace period는 current-X 초기화까지 포함해 이보다 길어야 한다.
+    # Compose healthcheck start_period는 current-X 초기화까지 포함해 이보다 길어야 한다.
     pose_model_download_budget_seconds: float = float(
         os.getenv("POSE_MODEL_DOWNLOAD_BUDGET_SECONDS", "300")
     )
@@ -198,7 +198,7 @@ class Config:
     # --- 관측성(로그·알림) --- 마스터독스 「관측성 — 로그·모니터링·디스코드 알림」
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     # 장애 알림 웹훅. ⚠ URL 자체가 비밀이다 — URL을 아는 누구나 그 채널에 글을 쓸 수 있다.
-    # 배포에서는 Secrets Manager의 standin/discord에서 주입한다.
+    # 배포에서는 서버 전용 비밀 환경 파일에서 주입한다.
     # 비어 있으면 알림기는 조용히 no-op이다(로컬은 웹훅 없이 그대로 돈다).
     discord_webhook_alert: str = os.getenv("DISCORD_WEBHOOK_ALERT", "")   # P1
     discord_webhook_warn: str = os.getenv("DISCORD_WEBHOOK_WARN", "")     # P2

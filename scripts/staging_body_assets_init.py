@@ -1,4 +1,4 @@
-"""Install a pinned S3 body release into an ECS shared volume before app startup."""
+"""Install a pinned S3 body release into a shared volume before app startup."""
 import hashlib
 import json
 import os

@@ -10,6 +10,7 @@ VLM 클라이언트 추상화.
 """
 from __future__ import annotations
 
+from src.ai_meter import generate as generate_metered
 import json
 import math
 import os
@@ -405,7 +406,7 @@ class GeminiVLMClient(BaseVLMClient):
 
         started = self._clock()
         try:
-            resp = self._client.models.generate_content(
+            resp = generate_metered(self._client,
                 model=self._model,
                 contents=[prompts.person_tags_prompt(boxes), self._to_part(image)],
                 config=types.GenerateContentConfig(
@@ -444,7 +445,7 @@ class GeminiVLMClient(BaseVLMClient):
             evidence_options["response_json_schema"] = hand_response_schema()
         started = self._clock()
         try:
-            resp = self._client.models.generate_content(
+            resp = generate_metered(self._client,
                 model=self._model,
                 contents=[hand_prompt, self._to_part(image)],
                 config=types.GenerateContentConfig(
@@ -553,7 +554,7 @@ class GeminiVLMClient(BaseVLMClient):
         try:
             if timeout_ms < 1:
                 raise TimeoutError("side_review_budget_exhausted")
-            resp=self._client.models.generate_content(model=self._model,contents=[prompt,self._to_part(image)],
+            resp=generate_metered(self._client, model=self._model,contents=[prompt,self._to_part(image)],
                 config=types.GenerateContentConfig(response_mime_type='application/json',temperature=0,
                     http_options=_gemini_attempt_options(types, timeout_ms)))
             rows=_extract_json(resp.text)['people']
@@ -592,7 +593,7 @@ class GeminiVLMClient(BaseVLMClient):
                 "주변 인물이나 화면·그림 속의 다른 인물 자세를 대상에게 섞지 마라. "
                 "잘린 몸을 복원하지 말고 실제 보이는 부위와 방향만 설명하라.\n" + prompt)
         try:
-            resp = self._client.models.generate_content(
+            resp = generate_metered(self._client,
                 model=self._model,
                 contents=[prompt, self._to_part(image)],
                 config=types.GenerateContentConfig(
@@ -670,7 +671,7 @@ class GeminiVLMClient(BaseVLMClient):
             timeout_seconds = max(0.05, min(full_timeout, remaining))
             started = self._clock()
             try:
-                resp = self._client.models.generate_content(
+                resp = generate_metered(self._client,
                     model=self._model,
                     contents=[prompt, part],
                     config=types.GenerateContentConfig(

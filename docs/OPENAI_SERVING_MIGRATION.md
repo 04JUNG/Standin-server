@@ -75,3 +75,26 @@ Gemini로 되돌릴 때에는 `VLM_PROVIDER`, `BODY_VLM_PROVIDER`,
 공식 API 참고: [Responses 사용](https://developers.openai.com/api/docs/quickstart),
 [구조화 출력](https://developers.openai.com/api/docs/guides/structured-outputs),
 [이미지 입력](https://developers.openai.com/api/docs/guides/images-vision).
+
+
+## Contabo 운영 환경의 사용량 정산
+
+앱 서버가 인증한 기기와 코드만 내부망을 통해 전달한다. 추론 서버와 별도 작업 컨테이너에서
+AI_METER_URL, AI_METER_SECRET, AI_METER_OUTBOX를 설정한다. 운영 주소는
+`http://bff:8081/calls`다. 8081 포트는 외부에 공개하지 않는다. 아웃박스는 재기동 후에도
+유지되는 쓰기 가능한 경로여야 한다. 운영 추론 서버는 `/app/data/.ai-receipts`를 사용한다.
+
+`src/ai_meter.py`는 호출 전 권한과 잔액을 확인하고 실제 API 사용량을 반환받은 즉시
+같은 UUID로 정산한다. 응답이 잘못된 JSON이더라도 사용량이 있으면 토큰을 차감한다.
+시도 자체가 실패해 사용량을 모르는 경우에는 임시로 잡은 금액을 해제한다. 결제 데이터에
+원본 이미지나 프롬프트는 포함하지 않는다. 전송 실패 시 영속 경로에 남은 영수증은 다음 외부
+호출 전에 다시 전송한다. 동일한 UUID의 영수증은 한 번만 정산된다.
+
+추가 스레드에는 copy_context를 사용하고 별도 프로세스에는 child_env를 전달한다.
+새 외부 호출은 OpenAIContentClient, generate 또는 provider_json을 거치게 한다.
+모델을 바꾸기 전 앱 서버에서 요율을 등록한다. 요율이 없거나 기기 정보가 누락되면
+외부 호출이 거절된다. 외부 API 없이 검증하려면 아래 명령을 사용한다.
+
+```sh
+python -m pytest -q tests/test_ai_meter.py tests/test_openai_provider.py
+```

@@ -346,47 +346,6 @@ def test_capacity_is_reserved_before_upload_completes():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [None, "shared-task", "plaintext-key", "disabled", "missing-hash", "liveness-only"],
-)
-def test_deploy_guard_on_real_ecs_example(bad):
-    from scripts.validate_scene_task import validate
-
-    root = Path(__file__).resolve().parents[1]
-    task = json.loads(
-        (root / "deploy/ecs/scene-worker-task-definition.example.json").read_text()
-    )
-    worker = task["containerDefinitions"][0]
-    for row in worker["environment"]:
-        if row["name"] == "SCENE_ASSET_MANIFEST_SHA256":
-            row["value"] = "a" * 64
-    if bad == "shared-task":
-        task["containerDefinitions"].append({"name": "inference"})
-    if bad == "plaintext-key":
-        worker["environment"].append({"name": "GEMINI_API_KEY", "value": "leaked"})
-    if bad == "disabled":
-        for row in worker["environment"]:
-            if row["name"] == "SCENE_REFINEMENT_ENABLED":
-                row["value"] = "0"
-    if bad == "missing-hash":
-        worker["environment"] = [
-            r
-            for r in worker["environment"]
-            if r["name"] != "SCENE_ASSET_MANIFEST_SHA256"
-        ]
-    if bad == "liveness-only":
-        worker["healthCheck"]["command"] = [
-            "CMD-SHELL",
-            "curl http://127.0.0.1:8002/healthz",
-        ]
-    if bad:
-        with pytest.raises(ValueError):
-            validate(task)
-    else:
-        validate(task)
-
-
 def test_real_entrypoint_factory_classifies_missing_release(monkeypatch):
     from src.scene_refinement.runtime import load_engine
 

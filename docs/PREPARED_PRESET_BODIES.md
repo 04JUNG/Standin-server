@@ -133,7 +133,7 @@ Linux 실제 20종 준비/동일성 검사와 스테이징 소요시간은 해�
   - 운영 절감 예상치: 첫 체형 준비 1회당 남성 약 11~25 s, 여성 약 5~9 s.
     로컬 수치를 운영 수치로 환산하지 않는다. 적용 후 운영 로그로 확인한다.
 - **적용**:
-  - infra `cdk deploy`를 쓰지 않는다. `cdk.json`의 Converter 이미지가 운영 실행 이미지보다 오래돼, 배포하면 코드가 되돌아간다.
+
   - 운영 태스크 정의를 복사해 `body-assets-init`의 `BODY_ASSETS_MANIFEST_KEY/SHA256` 두 값만 바꾼 새 리비전으로 서비스를 갱신한다.
     Converter 배포 워크플로가 이미지만 바꾸는 방식과 같다.
   - Converter는 최소 정상 비율이 0%라 교체 중 잠시 중단되고, interactive 메모리 캐시가 비워진다.
@@ -157,4 +157,3 @@ Linux 실제 20종 준비/동일성 검사와 스테이징 소요시간은 해�
   - 새 태스크: `body_assets_ready`(version `anatomy-all-skins-outline-20261112-v2-prepared-defaults-v1`, files 197),
     init 종료 코드 0, 컨테이너 HEALTHY.
     마지막 이전 상태 확인(22:42:41)부터 기동 완료(22:44:56)까지 약 2분 15초 중단.
-  - 롤백: `aws ecs update-service --task-definition StandinAppConverterTask0B8C1552:16`.

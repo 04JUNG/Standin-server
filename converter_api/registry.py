@@ -72,7 +72,7 @@ def _sha256(path: Path) -> str:
 
 
 def _download_s3(uri: str, destination: Path) -> None:
-    """Download one trusted registry artifact with the ECS task role."""
+    """Download one trusted registry artifact from Cloudflare R2."""
 
     parsed = urlparse(uri)
     key = unquote(parsed.path.lstrip("/"))
