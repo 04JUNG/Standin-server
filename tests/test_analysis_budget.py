@@ -76,3 +76,34 @@ def test_dependency_timeout_is_not_reported_as_request_deadline():
     async def send(_): raise AssertionError("must not send a deadline response")
     with pytest.raises(TimeoutError, match="dependency_failed_early"):
         asyncio.run(HandSkinMiddleware(app)({'type': 'http', 'path': '/analyze'}, receive, send))
+
+
+def test_analysis_cannot_start_a_response_after_its_deadline():
+    async def run():
+        sent = []
+        stopped = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def app(scope, receive, send):
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                await finish.wait()
+                try:
+                    await send({"type": "http.response.start", "status": 200, "headers": []})
+                finally:
+                    stopped.set()
+
+        async def receive():
+            await asyncio.Future()
+
+        async def send(message):
+            sent.append(message)
+
+        middleware = HandSkinMiddleware(app, timeout_seconds=.025)
+        await asyncio.wait_for(middleware({"type": "http", "path": "/analyze"}, receive, send), 1)
+        finish.set()
+        await asyncio.wait_for(stopped.wait(), 1)
+        assert [message["status"] for message in sent if message["type"] == "http.response.start"] == [504]
+
+    asyncio.run(run())
