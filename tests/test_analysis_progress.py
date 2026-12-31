@@ -255,7 +255,8 @@ def test_http_opt_in_same_analysis_and_final_json_model(monkeypatch):
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeypatch, fail):
+@pytest.mark.parametrize("count", [1, 2])
+def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeypatch, fail, count):
     from io import BytesIO
     from PIL import Image
     from starlette.datastructures import UploadFile
@@ -267,7 +268,7 @@ def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeyp
 
     monkeypatch.setattr(CFG, "body_matching_mode", "off")
     monkeypatch.setattr(CFG, "vlm_hand_shapes", False)
-    vlm = Client(people=2)
+    vlm = Client(people=count)
     vlm.analysis.approx_boxes.reverse()
     pipe = pipeline(vlm, pose=MockSelfDetectingPoseModel())
     monkeypatch.setitem(api.STATE, "pipeline", pipe)
@@ -280,7 +281,8 @@ def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeyp
     started, release = Event(), Event()
 
     def extract(_data, people):
-        assert vlm.calls
+        if count > 1:
+            assert vlm.calls
         observed_people.extend(people)
         calls.append("observations")
         started.set()
@@ -322,7 +324,7 @@ def test_fallback_does_not_wait_for_recall_observations_but_ranking_does(monkeyp
     with capture_progress(snapshots.append):
         result = api._analyze(UploadFile(data, filename="rough.png"), on_fallback=fallback)
     assert calls == ["observations", "fallback", "finished", "rank"]
-    assert len(result.people) == 2
+    assert len(result.people) == count
     assert len(vlm.calls) == 1
     assert "searching" in snapshots[-1]["completedStages"]
     assert not any(snapshot["stage"] == "ranking" for snapshot in snapshots)

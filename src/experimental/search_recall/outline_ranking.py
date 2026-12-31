@@ -1,9 +1,10 @@
 """Compare a rough's local ink with projected pose outlines."""
 
+from functools import lru_cache
+
 import cv2
 import numpy as np
 from src.pose import _load_bgr
-from src.search_computation import cached_search_work
 
 class OutlineRanking:
     def __init__(self, camera):
@@ -13,6 +14,9 @@ class OutlineRanking:
         from standin_eval.contour_rerank import distance_field, line_mask
 
         self.render_pose = render_pose
+        # Bound to this immutable library instance. Never cache an uploaded
+        # image, the query-specific affine warp, or a user's ranking.
+        self._render = lru_cache(maxsize=512)(self._render)
         self.distance_field = distance_field
         self.line_mask = line_mask
 
@@ -80,16 +84,13 @@ class OutlineRanking:
                                   + delta[..., None, :] - target, axis=-1)
         return matrix, delta, residual @ weights
 
-    def _outline(self, index, camera, size):
-        def render():
-            image, xy = self.render_pose(self.camera.points[index], camera.yaw, size=size, style='rough',
-                                         pitch=camera.pitch, distance=camera.distance)
-            return self.line_mask(np.asarray(image)).astype(np.uint8), xy
+    def _render(self, index, yaw, pitch, distance, size):
+        image, xy = self.render_pose(self.camera.points[index], yaw, size=size, style='rough',
+                                     pitch=pitch, distance=distance)
+        return self.line_mask(np.asarray(image)).astype(np.uint8), xy
 
-        # Only the projected library strokes can be reused across hypotheses.
-        # The affine warp, clipping and distance comparison depend on the query.
-        key = (id(self), index, camera.yaw, camera.pitch, camera.distance, size)
-        return cached_search_work('pose_outline', key, render, limit=256)
+    def _outline(self, index, camera, size):
+        return self._render(index, camera.yaw, camera.pitch, camera.distance, size)
 
     def cost(self, query, pose_id):
         i = self.positions.get(pose_id)

@@ -243,9 +243,26 @@ class Pipeline:
     def _process_cut(self, image, img_w, img_h, rescue_request, prepare_search_observations):
         rescue_request = parse_rescue_request(rescue_request)
         # 1) VLM: 러프 → 제어 신호(shot·사람수·대략박스)
-        with span("vlm"):
-            analyze = getattr(self.vlm, "analyze_for_pipeline", self.vlm.analyze)
-            vlm: VLMAnalysis = analyze(image, img_w, img_h)
+        def analyze():
+            with span("vlm"):
+                return getattr(self.vlm, "analyze_for_pipeline", self.vlm.analyze)(image, img_w, img_h)
+
+        # Full-body detection takes only pixels. Gemini still receives the
+        # original image, and description requests still use the final boxes.
+        initial = None
+        if (prepare_search_observations is not None and self._fullbody_search is not None
+                and getattr(self.pose, "self_detecting", False)
+                and not callable(getattr(self.pose, "estimate_with_rescue_context", None))):
+            def detect(snapshot):
+                with span("pose_full"):
+                    return self.pose.estimate(snapshot, None, img_w, img_h)
+
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pose-full") as worker:
+                pending = worker.submit(copy_context().run, detect, image.copy())
+                vlm = analyze()
+                initial = pending.result()
+        else:
+            vlm = analyze()
         progress.emit("extracting", completed=("analyzing",), scene=progress.scene_observations(vlm))
         from .experimental.body_matching.integrated_review import finish_pipeline_review, abandon_pipeline_review
         from .description_prefetch import start_description_prefetch
@@ -256,7 +273,7 @@ class Pipeline:
                 self.vlm, image, vlm, img_w, img_h, fullbody=self._fullbody_search is not None)
             vlm._description_prefetch = description_job
             result = self._process_analyzed_cut(
-                image, img_w, img_h, rescue_request, vlm, prepare_search_observations)
+                image, img_w, img_h, rescue_request, vlm, prepare_search_observations, initial)
             try:
                 finish_pipeline_review(vlm, result, pose_started)
             except Exception as error:
@@ -268,7 +285,8 @@ class Pipeline:
             # A failed pose path never waits for body review or accepts late writes.
             abandon_pipeline_review(vlm)
 
-    def _process_analyzed_cut(self, image, img_w, img_h, rescue_request, vlm, prepare_search_observations):
+    def _process_analyzed_cut(self, image, img_w, img_h, rescue_request, vlm,
+                              prepare_search_observations, initial=None):
         from .refine_evidence import enabled as refine_evidence_enabled
         from .refine_v3_runtime import image_digest, mode as refine_v3_mode
         vlm._refine_image_size = (img_w, img_h)
@@ -321,6 +339,7 @@ class Pipeline:
         if getattr(self.pose, "self_detecting", False):
             return self._process_self_detecting(
                 image, img_w, img_h, vlm, rescue_request,
+                initial=initial,
                 prepare_search_observations=prepare_search_observations,
             )
 
@@ -343,19 +362,14 @@ class Pipeline:
 
     def _process_self_detecting(self, image, img_w: int, img_h: int,
                                 vlm: VLMAnalysis, rescue_request, *,
-                                prepare_search_observations=None) -> CutResult:
+                                prepare_search_observations=None, initial=None) -> CutResult:
         """RTMPose Body path: pose inference itself is the first detection pass."""
         rescue_context = None
-        with span("pose_full"):
-            estimate_with_context = getattr(
-                self.pose, "estimate_with_rescue_context", None
-            )
-            if callable(estimate_with_context):
-                skeletons, rescue_context = estimate_with_context(
-                    image, None, img_w, img_h
-                )
-            else:
-                skeletons = self.pose.estimate(image, None, img_w, img_h)
+        if initial is not None:
+            skeletons = initial
+        else:
+            with span("pose_full"):
+                skeletons, rescue_context = self._estimate_full_pose(image, img_w, img_h)
         with span("reconcile"):
             rec = reconcile_count(len(skeletons), vlm.num_people)
         return self._process_slots(
@@ -365,6 +379,12 @@ class Pipeline:
             rescue_context=rescue_context,
             prepare_search_observations=prepare_search_observations,
         )
+
+    def _estimate_full_pose(self, image, img_w, img_h):
+        estimate = getattr(self.pose, "estimate_with_rescue_context", None)
+        if callable(estimate):
+            return estimate(image, None, img_w, img_h)
+        return self.pose.estimate(image, None, img_w, img_h), None
 
     def _process_slots(self, image, img_w: int, img_h: int,
                        vlm: VLMAnalysis, skeletons, detector_count: int,
@@ -518,6 +538,11 @@ class Pipeline:
             overlay = progress.skeleton_overlay(slots[0], img_w, img_h)
             early_people = [dict(personIndex=0, **({"skeleton": overlay} if overlay else {}))]
         progress.emit("understanding", completed=("extracting",), people=early_people)
+        # The local crop models need no language features. Start them while
+        # awaiting the description. Revalidate the input after arm correction.
+        if prepare_search_observations is not None and len(slots) == 1 and self._fullbody_search is not None:
+            preview = build_slot_descriptors(vlm, slots, image_size=(img_w, img_h))[0]
+            prepare_search_observations([(0, preview)], speculative=True)
         threshold_scale = 0.7 if count_confidence == "low" else 1.0
         routing = None
         if CFG.search_routing_enabled or self._fullbody_search is not None:

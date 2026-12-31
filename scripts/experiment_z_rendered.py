@@ -190,7 +190,7 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
         # No existing image is filtered, traced by a model, or used as input.
         # Depth-buffer boundaries retain occlusion; only the stroke varies.
         import cv2
-        drawing = Image.new("RGB", (size*2,size*2), "white")
+        drawing = Image.new("L", (size*2,size*2), 255)
         pen = ImageDraw.Draw(drawing)
         rng = np.random.default_rng(seed)
         for object_id in range(len(objects)):
@@ -202,13 +202,13 @@ def render_pose(joints, yaw, size=512, style="solid", seed=0, *, pitch=0., dista
                     continue
                 path = cv2.approxPolyDP(contour,.65,True).reshape(-1,2).astype(float)
                 path = np.concatenate((path,path[:1]))
-                pen.line([tuple(v*2) for v in path],fill=(80,80,80),width=2)
+                pen.line((path*2).ravel().tolist(),fill=80,width=2)
                 # Subpixel duplicate strokes imitate the inspected roughs;
                 # the underlying projected joint coordinates never change.
                 if len(path)>8:
                     jitter = rng.normal(0,.65,path.shape)
-                    pen.line([tuple(v*2) for v in path+jitter],fill=(175,175,175),width=1)
-        return drawing.resize((size,size),Image.Resampling.LANCZOS), projected
+                    pen.line(((path+jitter)*2).ravel().tolist(),fill=175,width=1)
+        return drawing.resize((size,size),Image.Resampling.LANCZOS).convert("RGB"), projected
     return Image.fromarray(canvas.astype(np.uint8)), projected
 
 

@@ -89,6 +89,9 @@ class RecallSearch:
         self.weights = weights
         self.verified_recall = VerifiedRecall(self.engine, assets, paths['tags'])
         self.fitted = self.verified_recall.observations.fitter
+        # Finish packing immutable views before any parallel scoring starts.
+        self.fitted.prepare()
+        self.verified_recall.observations.steep.prepare()
         self.observation_lock = Lock()
         self.lock = Lock()
 

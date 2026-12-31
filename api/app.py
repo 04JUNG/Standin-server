@@ -19,6 +19,7 @@ from __future__ import annotations
 from .body_models import validated_body_sidecar
 
 import base64
+import gc
 import hashlib
 import io
 import json
@@ -255,12 +256,20 @@ async def lifespan(app: FastAPI):
         recall_search = None
         if recall_assets is not None:
             from src.experimental.search_recall.engine import RecallAssets, RecallSearch
+            from src.experimental.search_recall.recall_observations import _configure_pose_session
+            from src.pose_humanart import HumanArtPoseModel
             fullbody = getattr(pipeline, "_fullbody_search", None)
             if (getattr(fullbody, "search_evidence", None) is None
                     or not getattr(pipeline.vlm, "single_description_call", False)):
                 raise ValueError("04J-344 recall requires full-body routing and the Luna six-field profile")
             recall_search = RecallSearch(entries, Path(DB_PATH), Path(CFG.data_dir),
                                          RecallAssets.from_root(recall_assets))
+            if isinstance(pipeline.pose, HumanArtPoseModel):
+                _configure_pose_session(pipeline.pose.detector, threads=3)
+                _configure_pose_session(pipeline.pose.pose)
+                pipeline.pose._validate_live_signature()
+            if fullbody.search_evidence.depth_observer is not None:
+                _configure_pose_session(fullbody.search_evidence.depth_observer.model)
             for search in (fullbody, recall_search.engine):
                 if search.validator is not None:
                     search.validator.warm()
@@ -311,9 +320,17 @@ async def lifespan(app: FastAPI):
         f"추론 서버 기동 — 포즈 {len(entries)}개, vlm={actual_vlm}, pose={actual_pose}",
         context={"env": CFG.app_env, "version": CFG.deployment_version},
     )
+    # The long-lived gallery dominates generation-2 collection time. Freeze
+    # only at startup, before any requests. Request objects remain collectable.
+    freeze_gallery = recall_search is not None and gc.get_freeze_count() == 0
+    if freeze_gallery:
+        gc.collect()
+        gc.freeze()
     try:
         yield
     finally:
+        if freeze_gallery:
+            gc.unfreeze()
         if recall_search is not None:
             recall_search.close()
         log_info("shutdown", "종료")
@@ -718,6 +735,7 @@ def _analyze_cut(file, hint, rescue, response, on_fallback, worker):
     pipe: Pipeline = STATE["pipeline"]
     recall_search = STATE.get("recall_search")
     pending_observations = None
+    preview = None
 
     def extract_observations(inputs):
         with span("recall_observations"):
@@ -728,11 +746,23 @@ def _analyze_cut(file, hint, rescue, response, on_fallback, worker):
                 log_warn("recall_observations", status="deferred", errorType=type(exc).__name__)
                 return None
 
-    def prepare_search_observations(people):
-        nonlocal pending_observations
+    def prepare_search_observations(people, *, speculative=False):
+        nonlocal pending_observations, preview
         # The pipeline may still update quality_trace while searching.
         inputs = [dict(index=index, **deepcopy(_pose_observation_fields(desc)))
                   for index, desc in people]
+        # Only input fields consumed by the crop models can affect extraction.
+        keys = [(item["index"], item["box"], item["keypoints"], item["raw_scores"],
+                 item["lower_body_observed"], item["quality_trace"].get("search_valid_joint_mask"))
+                for item in inputs]
+        if speculative:
+            preview = keys, worker.submit(copy_context().run, extract_observations, inputs)
+            return
+        if preview is not None and preview[0] == keys:
+            pending_observations = preview[1]
+            return
+        if preview is not None:
+            preview[1].cancel()
         pending_observations = worker.submit(copy_context().run, extract_observations, inputs)
 
     options = (dict(prepare_search_observations=prepare_search_observations)
