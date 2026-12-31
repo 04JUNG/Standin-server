@@ -381,7 +381,11 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
         from converter.retarget_cache import binding, restore_base, capture_base, cache_key
         base_identity = binding(source_bvh_sha256, job["character_sha256"], job["character_id"], job["mirror"])
     from converter.reviewed_library import restore as restore_reviewed
-    reviewed_payload = restore_reviewed(job)
+    from converter.scene_catalog import lookup as lookup_scene
+    # The pre-baked library already contains finger poses. Start from a clean
+    # retarget for reviewed props so each grip is applied exactly once.
+    scene = not job["force_exact_v324"] and lookup_scene(source_bvh_sha256, mirror=job["mirror"])
+    reviewed_payload = None if scene else restore_reviewed(job)
     if reviewed_payload is not None:
         payload = reviewed_payload
     elif base and base["mode"] == "reuse":
@@ -410,7 +414,29 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
             "base_sha256":base_metadata["artifact_sha256"],"body_report_sha256":base_metadata["body_report_sha256"]}
     if recipe is not None and ok:
         payload["shape_bake"] = json.loads(Path(job["output_path"]).with_suffix(".shape.json").read_text())
-    if ok and reviewed_payload is None and not job["force_exact_v324"]:
+    if ok and scene:
+        # One ordered stage: source fingers -> explicit/default grip -> props.
+        # Crops, camera transforms, PNG, GLB and FBX all consume this same file.
+        from converter.scene_hand_stage import apply_hand_stage
+        from converter.scene_props import bake_scene_props
+        with lab_timings.measure("source_and_scene_hands"):
+            hand_stage = apply_hand_stage(
+                job["output_path"], job["bvh_path"], source_bvh_sha256,
+                frame=FRAME, mirror=job["mirror"], selected=job.get("hands"),
+                exact=job["force_exact_v324"],
+            )
+            payload["source_fingers"] = hand_stage["source_fingers"]
+            if job.get("hands") is not None:
+                payload["hands"] = hand_stage["hands"]
+            payload["scene_hand_bake"] = hand_stage["scene_hand_bake"]
+        with lab_timings.measure("scene_props"):
+            payload["scene_props"] = bake_scene_props(
+                job["output_path"], source_bvh_sha256, mirror=job["mirror"],
+                force_exact_v324=job["force_exact_v324"],
+                selected_hands=job.get("hands"),
+                prepared_hand_defaults=hand_stage["scene_hand_defaults"],
+            )
+    elif ok and reviewed_payload is None and not job["force_exact_v324"]:
         if recipe is None:
             from converter.source_body import bake_source_body
             source_body = bake_source_body(job["output_path"], job["bvh_path"], frame=FRAME, mirror=job["mirror"])
@@ -423,7 +449,7 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
                 mirror=job["mirror"], hands=job.get("hands"),
                 transfer_posed_offsets=job["thumbnail"] is None and not job.get("hand_contact_screen"),
             )
-    if ok and job.get("hands") is not None:
+    if ok and not scene and job.get("hands") is not None:
         # 손은 몸 변환 직후, 메시 절단·카메라 회전·미리보기보다 먼저 굽는다.
         # 그래야 이후 단계가 모두 손이 적용된 실제 산출물을 다시 읽는다.
         from converter.hands import bake_hands

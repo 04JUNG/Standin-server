@@ -25,16 +25,21 @@ def model_revision() -> str:
     # Source edits and frozen runtime changes invalidate precomputed assets.
     root = Path(__file__).parent
     source = b"".join((root / name).read_bytes().replace(b"\r\n", b"\n") for name in
-                      ("preview_model.py", "reviewed_source_fingers.py", "body_material.py"))
+                      ("preview_model.py", "source_fingers.py", "reviewed_source_fingers.py", "body_material.py"))
     return hashlib.sha256(source + SOLVER_MANIFEST_SHA256.encode()
                           + EXPECTED_BLENDER_BUILD_HASH.encode()).hexdigest()
 
 
-def model_key(source_sha: str, character_sha: str) -> str:
+def model_key(source_sha: str, character_sha: str, *, include_pending_scene=False) -> str:
     for digest in (source_sha, character_sha):
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("expected lowercase SHA256")
-    digest = hashlib.sha256(f"{model_revision()}:{character_sha}:{source_sha}".encode()).hexdigest()
+    from converter.scene_catalog import recipe_token
+    token = recipe_token(source_sha, allow_pending=include_pending_scene)
+    identity = f"{model_revision()}:{character_sha}:{source_sha}"
+    if token:
+        identity += ":scene:" + token
+    digest = hashlib.sha256(identity.encode()).hexdigest()
     return f"{MODEL_VERSION}/{digest}"
 
 
