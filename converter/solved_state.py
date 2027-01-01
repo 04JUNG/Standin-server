@@ -258,16 +258,24 @@ class SolvedPoseState:
 
     @classmethod
     def create(cls, identity, model, encoding=V1_ENCODING):
-        head = {'schema': STATE_SCHEMA, 'identity': identity,
+        if encoding != V1_ENCODING:
+            from converter import solved_state_v2 as v2
+            if encoding != v2.ENCODING:
+                raise ValueError('unsupported state encoding')
+            return cls.from_binary_model(identity, v2.encode_model(model))
+        return cls(canonical({**cls._header(identity), 'model': model}))
+
+    @staticmethod
+    def _header(identity):
+        return {'schema': STATE_SCHEMA, 'identity': identity,
             'safety': {'bodyAccepted': True, 'handChecksPassed': False,
                        'surface': 'existing-adapter-checks-only', 'finalFileVerified': False},
             'dependencies': dict(DEPENDENCIES)}
-        if encoding == V1_ENCODING:
-            return cls(canonical({**head, 'model': model}))
+
+    @classmethod
+    def from_binary_model(cls, identity, model_bytes):
         from converter import solved_state_v2 as v2
-        if encoding != v2.ENCODING:
-            raise ValueError('unsupported state encoding')
-        return cls(v2.encode_state(head, v2.encode_model(model)))
+        return cls(v2.encode_state(cls._header(identity), model_bytes))
 
     @property
     def encoding(self):
