@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import Request, HTTPException
 from fastapi.responses import Response
 from converter.interactive_adapter import (VERSION, STATE_FILES, atomic_write, body_binding, read_body_metadata,
-    runtime_revision, shape_binding, load_solved)
+    runtime_revision, shape_binding, load_solved, solve_prepared_full_body)
 from converter.solved_state import V1_ENCODING
 from converter.solved_state_v2 import ENCODING as V2_ENCODING, MEDIA_TYPE as V2_MEDIA_TYPE, is_v2
 from converter.interactive_camera import camera_for_model
@@ -29,12 +29,12 @@ ID = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 SHA = re.compile(r'^[a-f0-9]{64}$')
 
 
-def measured(stage, function, *args):
+def measured(stage, function, *args, **kwargs):
     """Correlate private work without logging geometry, paths or owner bindings."""
     started = time.monotonic()
     succeeded = False
     try:
-        result = function(*args)
+        result = function(*args, **kwargs)
         succeeded = True
         return result
     finally:
@@ -296,10 +296,18 @@ class SnapshotStore:
                         shutil.rmtree(directory/'solved', ignore_errors=True)
                         checkpoint()
                 if state is None:
-                    # v1 keeps the exact previous child invocation; only v2 adds the encoding argument.
-                    measured('blender_solve',self._child,'solve',job_dir/'job.json',ip,base_directory,directory/'solved',checkpoint,
-                             *(() if encoding==V1_ENCODING else (encoding,)))
-                    state,_=measured('validate_before_cache',load_solved,directory/'solved'); checkpoint()
+                    if (identity['scope'] == 'full' and wanted is None and metadata.get('bodyFbxSha256')):
+                        try:
+                            state=measured('prepared_full_body_solve',solve_prepared_full_body,
+                                base_directory,metadata,identity,directory/'solved',checkpoint=checkpoint,encoding=encoding)
+                        except (OSError, ValueError):
+                            shutil.rmtree(directory/'solved',ignore_errors=True)
+                            checkpoint()
+                    if state is None:
+                        # v1 keeps the exact previous child invocation; only v2 adds the encoding argument.
+                        measured('blender_solve',self._child,'solve',job_dir/'job.json',ip,base_directory,directory/'solved',checkpoint,
+                                 *(() if encoding==V1_ENCODING else (encoding,)))
+                    state,_=measured('validate_before_cache',load_solved,directory/'solved',verified_state=state); checkpoint()
                     core.parent.mkdir(exist_ok=True)
                     shutil.copytree(directory/'solved', core)
                 entry['core'] = core

@@ -158,6 +158,16 @@ def prepare_body(job, identity, destination):
         raw = v2.encode_model(model)
         atomic_write(directory/BODY_MODEL_FILE, raw)
         metadata = dict(metadata, schema=BODY_BASE_V2, modelSha256=v2.model_digest(raw))
+        if recipe is not None:
+            # Shaped jobs validate the final FBX with the same full-rig importer
+            # used by the independent interactive export verifier.
+            approved = Path(job['output_path']).read_bytes()
+            approved_sha = digest(approved)
+            if report['artifact_validation'].get('artifact_sha256') != approved_sha:
+                raise ValueError('approved body FBX changed')
+            atomic_write(directory/'body.fbx', approved)
+            metadata['bodyFbxSha256'] = approved_sha
+            metadata['bodyFraming'] = report['framing']
     else:
         metadata = dict(metadata, schema=BODY_BASE_V1, model=model)
     atomic_write(directory/'base.json', canonical(metadata))
@@ -227,6 +237,45 @@ def state_file(directory):
     if len(found) != 1 or found[0].is_symlink():
         raise ValueError('solved snapshot integrity mismatch')
     return found[0]
+
+
+def solve_prepared_full_body(base, metadata, identity, destination, *, checkpoint, encoding):
+    """Use the approved full-body FBX unchanged when no hand preset is applied."""
+    if (identity['scope'] != 'full' or identity['hands']['left'] is not None
+            or identity['hands']['right'] is not None or not metadata.get('bodyFbxSha256')):
+        return None
+    from converter import solved_state_v2 as v2
+    checkpoint()
+    if (metadata['schema'] != BODY_BASE_V2 or metadata['binding'] != body_binding(identity)
+            or metadata['runtimeRevision'] != runtime_revision()):
+        raise ValueError('approved body binding changed')
+    artifacts = {}
+    for source, field in (('body.fbx', 'bodyFbxSha256'), ('body.blend', 'snapshotSha256'),
+                          (BODY_MODEL_FILE, 'modelSha256')):
+        path = Path(base)/source
+        if path.is_symlink():
+            raise ValueError('indirect approved body artifact')
+        raw = path.read_bytes()
+        if digest(raw) != metadata[field]:
+            raise ValueError('approved body artifact changed')
+        artifacts[source] = raw
+    model = artifacts[BODY_MODEL_FILE]
+    state = (SolvedPoseState.from_binary_model(identity, model) if encoding == v2.ENCODING
+             else SolvedPoseState.create(identity, v2.decode_model(model).to_dict(), encoding))
+    target = Path(destination)
+    target.mkdir(parents=True, exist_ok=False)
+    atomic_write(target/'staged.fbx', artifacts['body.fbx'])
+    atomic_write(target/'solved.blend', artifacts['body.blend'])
+    atomic_write(target/STATE_FILES[encoding], state.canonical_bytes)
+    manifest = dict(schema='interactive-snapshot-v1', stateHash=state.state_hash,
+        runtimeRevision=metadata['runtimeRevision'], snapshotSha256=metadata['snapshotSha256'],
+        stagedFbxSha256=metadata['bodyFbxSha256'], handReportSha256=digest(canonical(None)),
+        cropReportSha256=digest(canonical(metadata['bodyFraming'])))
+    atomic_write(target/'snapshot.json', canonical(manifest))
+    checkpoint()
+    # Download still needs the independent fresh-process FBX correspondence receipt.
+    atomic_write(target/'packet.json', json.dumps(state.packet(), separators=(',', ':')).encode())
+    return state
 
 
 def solve_from_body(base_directory, identity, destination, *, checkpoint, encoding='typed-f64be-json-v1'):

@@ -2,9 +2,11 @@ import copy
 import json
 from pathlib import Path
 import pytest
-from converter.interactive_adapter import runtime_revision, load_solved
+from converter.interactive_adapter import (BODY_BASE_V2, BODY_MODEL_FILE, body_binding, load_solved,
+    runtime_revision, solve_prepared_full_body)
 from converter.interactive_reuse import core_binding, rebind_solved, rebind_export
-from converter.solved_state import SolvedPoseState, canonical, digest, decode, RECEIPT_SCHEMA
+from converter.solved_state import SolvedPoseState, V1_ENCODING, canonical, digest, decode, RECEIPT_SCHEMA
+from converter.solved_state_v2 import ENCODING, encode_model
 from tests.converter.test_interactive_state import identity, model
 
 
@@ -44,6 +46,38 @@ def test_bound_snapshot_read_rejects_changed_bytes_and_preserves_identity(tmp_pa
     (root/'state.canonical.json').write_bytes(state.canonical_bytes + b' ')
     with pytest.raises(ValueError, match='state changed'):
         load_solved(root, verified_state=state)
+
+
+@pytest.mark.parametrize('encoding', [V1_ENCODING, ENCODING])
+def test_prepared_full_body_publishes_exact_fbx_and_keeps_export_unverified(tmp_path, encoding):
+    selected = identity()
+    base = tmp_path/'base'
+    base.mkdir()
+    fbx = b'approved body artifact'
+    snapshot = b'approved body scene'
+    model_bytes = encode_model(model())
+    (base/'body.fbx').write_bytes(fbx)
+    (base/'body.blend').write_bytes(snapshot)
+    (base/BODY_MODEL_FILE).write_bytes(model_bytes)
+    metadata = dict(schema=BODY_BASE_V2, binding=body_binding(selected),
+        runtimeRevision=runtime_revision(), bodyFbxSha256=digest(fbx),
+        snapshotSha256=digest(snapshot), modelSha256=digest(model_bytes), bodyFraming={})
+    target = tmp_path/'solved'
+    state = solve_prepared_full_body(base, metadata, selected, target, checkpoint=lambda: None, encoding=encoding)
+    assert state.payload == SolvedPoseState.create(selected, model(), encoding).payload
+    assert (target/'staged.fbx').read_bytes() == fbx
+    assert (target/'solved.blend').read_bytes() == snapshot
+    assert load_solved(target)[0].state_hash == state.state_hash
+    assert state.payload['safety']['finalFileVerified'] is False
+    assert not (target/'receipt.json').exists()
+
+    blocked = tmp_path/'blocked'
+    for excluded in ({**selected, 'scope': 'half'}, {**selected, 'hands': {**selected['hands'], 'left': 'fist'}}):
+        assert solve_prepared_full_body(base, metadata, excluded, blocked, checkpoint=lambda: None, encoding=encoding) is None
+    (base/'body.fbx').write_bytes(b'tampered')
+    with pytest.raises(ValueError, match='approved body artifact changed'):
+        solve_prepared_full_body(base, metadata, selected, blocked, checkpoint=lambda: None, encoding=encoding)
+    assert not blocked.exists()
 
 
 @pytest.mark.parametrize('field,part,value',[
