@@ -5,6 +5,7 @@ All pose/shape/hand surface corrections are already baked by approved adapters.
 """
 from __future__ import annotations
 
+import gc
 import math
 from converter.solved_state import MODEL_SCHEMA, validate_model
 
@@ -19,6 +20,19 @@ def _flat(matrix):
 
 
 def capture(origin=None):
+    # The single-job Blender child builds hundreds of thousands of small,
+    # acyclic lists. Avoid scanning the growing surface during construction.
+    enabled = gc.isenabled()
+    if enabled:
+        gc.disable()
+    try:
+        return _capture(origin)
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def _capture(origin):
     import bpy
     from mathutils import Matrix, Vector
     from converter.bone_map import PROFILES, resolve_profile
@@ -64,11 +78,13 @@ def capture(origin=None):
         mesh.calc_loop_triangles()
         matrix = conversion @ evaluated.matrix_world
         normal_matrix = matrix.to_3x3().inverted().transposed()
+        # Avoid a Blender RNA name lookup per influence on dense meshes.
+        group_names = tuple(g.name for g in obj.vertex_groups)
         weights = []
         for vertex in mesh.vertices:
             entries = []
             for group in vertex.groups:
-                name = obj.vertex_groups[group.group].name
+                name = group_names[group.group]
                 if group.weight > 0:
                     if name not in indices:
                         raise ValueError('non-bone weighted group cannot be exported')
@@ -87,11 +103,19 @@ def capture(origin=None):
                 index = len(normals); normal_indices[value] = index
                 normals.append(list(value))
             loops.append(index)
+        # Blender's bulk access preserves native indices and split-normal order.
+        import numpy as np
+        corners = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
+        vertices = np.empty_like(corners)
+        mesh.loop_triangles.foreach_get("loops", corners)
+        mesh.loop_triangles.foreach_get("vertices", vertices)
+        if corners.size and (corners.min() < 0 or corners.max() >= len(loops)):
+            raise ValueError('invalid corner index')
         meshes.append(dict(name=f'mesh_{len(meshes):03d}',
             positions=[list(matrix @ v.co) for v in mesh.vertices],
             normals=normals,
-            normalTriangles=[[loops[i] for i in t.loops] for t in mesh.loop_triangles],
-            triangles=[list(t.vertices) for t in mesh.loop_triangles], weights=weights))
+            normalTriangles=np.asarray(loops, dtype=np.int32)[corners].reshape(-1,3).tolist(),
+            triangles=vertices.reshape(-1,3).tolist(), weights=weights))
     result = dict(schema=MODEL_SCHEMA, coordinates=dict(space='right-handed-y-up-metres-hip-origin',
         originBlender=list(pivot), matrixLayout='row-major', baked='rigged_rest'),
         bones=bones, meshes=meshes, capabilities={'localHands': False})

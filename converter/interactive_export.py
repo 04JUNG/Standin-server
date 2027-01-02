@@ -91,6 +91,26 @@ def export_bundle(binary, bundle, destination, expected_state_hash, *, checkpoin
     return receipt
 
 
+def _correspondence(state, actual, binary_offset=None):
+    """The independent capture already validated the reimported scene.
+
+    Compare the complete validated V2 model bytes first, including every
+    weight, matrix, triangle and split normal. A mismatch is not necessarily
+    a failure: fall back to the original component-by-component tolerances.
+    """
+    from converter.interactive_scene import compare
+    if state.is_binary:
+        from converter import solved_state_v2 as v2
+        raw = v2.encode_model(actual)
+        actual_sha = v2.model_digest(raw)
+        if binary_offset is not None and memoryview(state.canonical_bytes)[binary_offset:] == raw:
+            return dict(maxPositionErrorM=0.0, maxMatrixError=0.0,
+                        maxWeightError=0.0, maxNormalError=0.0), actual_sha
+    else:
+        actual_sha = model_digest(actual, state.encoding)
+    return compare(state.payload['model'], actual), actual_sha
+
+
 def child(stage, bundle, destination, expected_state_hash):
     import bpy
     from converter import retarget as rt
@@ -101,7 +121,15 @@ def child(stage, bundle, destination, expected_state_hash):
     state, snapshot = load_solved(bundle)
     if state.state_hash != expected_state_hash:
         raise ValueError('export state changed')
-    payload = state.payload; model = payload['model']; identity = payload['identity']
+    binary_offset = None
+    if stage == 'verify' and state.is_binary:
+        from converter.solved_state_v2 import decode_state
+        payload, binary_offset, view = decode_state(state.canonical_bytes)
+        model = view.meta
+    else:
+        payload = state.payload
+        model = payload['model']
+    identity = payload['identity']
     origin = model['coordinates']['originBlender']
     directory = Path(destination); artifact = directory/'artifact.fbx'
     if stage == 'export':
@@ -122,7 +150,7 @@ def child(stage, bundle, destination, expected_state_hash):
         artifact_sha = digest(artifact.read_bytes())
         skin = validate(artifact, identity['scope'], len(model['bones']))
         actual = capture(origin)
-        errors = compare(model, actual)
+        errors, reimport_sha = _correspondence(state, actual, binary_offset)
         if digest(artifact.read_bytes()) != artifact_sha:
             raise ValueError('FBX changed during validation')
         receipt = dict(schema=RECEIPT_SCHEMA, stateHash=state.state_hash,
@@ -130,7 +158,7 @@ def child(stage, bundle, destination, expected_state_hash):
             identity=identity, verified=True, artifactSha256=artifact_sha,
             artifactBytes=artifact.stat().st_size, runtimeRevision=runtime_revision(),
             # Both digests use the state's own canonical encoding (v1 typed JSON or v2 binary).
-            packetModelSha256=state.model_sha256, reimportModelSha256=model_digest(actual, state.encoding),
+            packetModelSha256=state.model_sha256, reimportModelSha256=reimport_sha,
             skin=skin, correspondence=dict(topology=True, jointIdentity=True, skinIdentity=True,
                 **errors, positionToleranceM=POSITION_TOLERANCE_M,
                 matrixTolerance=MATRIX_TOLERANCE, weightTolerance=WEIGHT_TOLERANCE),

@@ -20,6 +20,51 @@ V2 = v2.ENCODING
 MODULES = Path(__file__).resolve().parents[2]/'converter/shared'
 
 
+def test_independent_reimport_exact_and_tolerance_paths(monkeypatch):
+    from converter.interactive_export import _correspondence
+    original = model()
+    state = SolvedPoseState.create(identity(), original, encoding=V2)
+    _, offset, _ = v2.decode_state(state.canonical_bytes)
+    with monkeypatch.context() as context:
+        def fail(self):
+            raise AssertionError('identical surfaces must not expand a second model')
+        context.setattr(v2.ModelView, 'to_dict', fail)
+        errors, digest_actual = _correspondence(state, original, offset)
+        assert all(v == 0 for v in errors.values()) and digest_actual == state.model_sha256
+    changed = model()
+    changed['meshes'][0]['positions'][0][0] += 1e-6
+    errors, digest_actual = _correspondence(state, changed, offset)
+    assert errors['maxPositionErrorM'] == pytest.approx(1e-6)
+    assert digest_actual != state.model_sha256
+    changed['meshes'][0]['positions'][0][0] += 0.01
+    with pytest.raises(ValueError, match='vertex changed'):
+        _correspondence(state, changed, offset)
+    changed = model()
+    changed['meshes'][0]['triangles'][0].reverse()
+    with pytest.raises(ValueError, match='topology'):
+        _correspondence(state, changed, offset)
+    old = SolvedPoseState.create(identity(), original)
+    assert _correspondence(old, original)[1] == old.model_sha256
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_capture_restores_gc_after_failure(monkeypatch, enabled):
+    import gc
+    from converter import interactive_scene
+    def fail(origin):
+        assert not gc.isenabled()
+        raise ValueError('invalid scene')
+    monkeypatch.setattr(interactive_scene, '_capture', fail)
+    previous = gc.isenabled()
+    try:
+        (gc.enable if enabled else gc.disable)()
+        with pytest.raises(ValueError, match='invalid scene'):
+            interactive_scene.capture()
+        assert gc.isenabled() is enabled
+    finally:
+        (gc.enable if previous else gc.disable)()
+
+
 def rich_model(vertices=600, bones=24, seed=7):
     """Several meshes, split normals, 1..4 sorted influences, negative zero and extremes."""
     rng = random.Random(seed)
